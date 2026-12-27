@@ -2,7 +2,7 @@
 title: "RCIE"
 emoji: "🧠"
 colorFrom: "indigo"
-colorTo: "slate"
+colorTo: "gray"
 sdk: "docker"
 app_file: "Dockerfile"
 app_port: 7860
