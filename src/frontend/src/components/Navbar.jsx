@@ -17,9 +17,6 @@ export default function Navbar() {
           </div>
           <div className="flex items-baseline gap-2">
             <span className="font-semibold tracking-tight text-white text-sm">RCIE</span>
-            <span className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 border border-white/[0.07]">
-              v2.0
-            </span>
           </div>
         </button>
 
@@ -38,7 +35,7 @@ export default function Navbar() {
               pathname === '/architecture' ? 'text-white bg-white/[0.06]' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            Architecture &amp; Diff
+            Architecture
           </button>
           <a
             href="https://github.com/ssshaise/Real-Time-Causal-Inference-Engine"

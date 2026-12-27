@@ -78,15 +78,6 @@ export default function Landing() {
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.12),transparent_55%)] pointer-events-none" />
           <div className="max-w-7xl mx-auto px-5 pt-16 pb-20 lg:pt-24 lg:pb-24 relative z-10">
             <div className="max-w-3xl mb-12">
-              <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 text-xs font-medium mb-6"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                RCIE v2.0 — Calibrated Causal Decision Studio
-              </motion.div>
-
               <motion.h1
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -123,7 +114,7 @@ export default function Landing() {
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-xl border border-white/[0.12] bg-white/[0.03] hover:bg-white/[0.07] text-zinc-200 text-sm font-medium transition"
                 >
                   <Layers className="w-4 h-4 text-zinc-400" />
-                  Architecture &amp; v2 Changes
+                  View Architecture
                 </button>
               </motion.div>
             </div>
@@ -226,7 +217,7 @@ export default function Landing() {
                   <tr>
                     <th className="px-5 py-3 text-left">Capability</th>
                     <th className="px-4 py-3 text-center">Standard ML</th>
-                    <th className="px-4 py-3 text-center text-indigo-300">RCIE v2</th>
+                    <th className="px-4 py-3 text-center text-indigo-300">RCIE</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05]">
@@ -252,7 +243,7 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-5 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500">
           <div className="flex items-center gap-2">
             <GitBranch className="w-4 h-4 text-indigo-400" />
-            <span>RCIE — Real-Time Causal Inference Engine (v2.0)</span>
+            <span>RCIE — Real-Time Causal Inference Engine</span>
           </div>
           <div className="flex items-center gap-5">
             <button onClick={() => navigate('/dashboard')} className="hover:text-zinc-200 transition">Studio</button>
