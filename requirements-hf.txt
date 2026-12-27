@@ -1,0 +1,16 @@
+# Lean production dependencies for Hugging Face Spaces (CPU-only Docker).
+# PyTorch CPU wheel is installed separately in Dockerfile to save ~2.2 GB.
+causal-learn==0.1.4.3
+fastapi==0.128.0
+pydantic==2.12.5
+python-dotenv==1.2.1
+python-multipart>=0.0.9
+uvicorn>=0.30.0
+gunicorn>=22.0.0
+numpy>=1.26.0,<2.5.0
+pandas>=2.2.0,<3.0.0
+networkx>=3.3
+scikit-learn>=1.5.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.9
+google-genai>=1.0.0

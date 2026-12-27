@@ -5,6 +5,7 @@ colorFrom: "indigo"
 colorTo: "slate"
 sdk: "docker"
 app_file: "Dockerfile"
+app_port: 7860
 pinned: false
 ---
 
