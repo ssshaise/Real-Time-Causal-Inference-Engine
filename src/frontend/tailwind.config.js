@@ -9,21 +9,27 @@ export default {
     extend: {
       colors: {
         brand: {
-          50: "#f5f3ff",
-          100: "#ede9fe",
-          500: "#8b5cf6", 
-          600: "#7c3aed",
-          900: "#4c1d95",
+          50: "#eef2ff",
+          100: "#e0e7ff",
+          300: "#a5b4fc",
+          400: "#818cf8",
+          500: "#6366f1",
+          600: "#4f46e5",
+          700: "#4338ca",
+          900: "#312e81",
         },
-        dark: {
-          bg: "#0f172a", 
-          card: "#1e293b",
-        }
+        surface: {
+          0: "#09090b",
+          1: "#111114",
+          2: "#16161a",
+          3: "#1c1c22",
+        },
       },
       fontFamily: {
-        sans: ['Inter', 'sans-serif'],
-      }
+        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+      },
     },
   },
   plugins: [],
-}
+};

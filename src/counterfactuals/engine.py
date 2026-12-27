@@ -1,90 +1,123 @@
-# src/counterfactuals/engine.py
+import logging
+from typing import Any, Dict, List
+
+import networkx as nx
 import numpy as np
 import pandas as pd
-import networkx as nx
 import torch
-import logging
+
 from src.scm.estimator import CausalSCM
 
 logger = logging.getLogger(__name__)
 
+
 class CounterfactualEngine:
     def __init__(self, scm: CausalSCM):
-        self.scm = scm
         if not scm.is_fitted:
             raise ValueError("SCM must be fitted before running counterfactuals.")
+        self.scm = scm
 
     def _abduct_noise(self, observation: pd.Series) -> pd.Series:
         """
-        Step 1: Abduction. 
-        Infer noise (U) from observed data. If an observation is missing, assume U=0 (Average case).
+        Step 1 (Abduction): Infer exogenous noise U = X - f(PA_X) in normalized space.
+        Missing variables default to U = 0 (typical/mean behavior).
         """
-        noise = {}
-        
-        full_obs = pd.Series(index=self.scm.graph.nodes(), dtype=float)
-        full_obs.update(observation)
-        
-        obs_norm = (full_obs - self.scm.data_stats['mean']) / self.scm.data_stats['std']
-        
-        for node in self.scm.graph.nodes():
+        nodes = list(self.scm.graph.nodes())
+        full_obs = pd.Series(index=nodes, dtype=float)
+        for k, v in observation.items():
+            if k in full_obs.index and v is not None and not pd.isna(v):
+                full_obs[k] = float(v)
+
+        obs_norm = (full_obs - self.scm.data_stats["mean"]) / self.scm.data_stats["std"]
+        noise: Dict[str, float] = {}
+
+        for node in nodes:
             parents = list(self.scm.graph.predecessors(node))
-            
-            if not parents:
-                pred_val = 0.0 
+            if not parents or node not in self.scm.models:
+                pred_val = 0.0
             else:
                 parent_vals = obs_norm[parents].fillna(0.0).values.astype(np.float32)
                 model = self.scm.models[node]
+                model.eval()
                 with torch.no_grad():
-                    pred_tensor = model(torch.tensor(parent_vals, dtype=torch.float32))
-                    pred_val = pred_tensor.item()
+                    pred_val = float(
+                        model(torch.tensor(parent_vals, dtype=torch.float32).unsqueeze(0)).item()
+                    )
 
-            # If we observed the node, Noise = Actual - Predicted
             if not pd.isna(obs_norm[node]):
-                noise[node] = obs_norm[node] - pred_val
+                noise[node] = float(obs_norm[node] - pred_val)
             else:
-                # If we didn't observe it, assume it was acting "normally" (Zero noise)
                 noise[node] = 0.0
-            
+
         return pd.Series(noise)
 
-    def estimate_counterfactual(self, 
-                                observation: pd.Series, 
-                                intervention: dict) -> pd.Series:
-        u_noise = self._abduct_noise(observation)
-        
-        # Start state: Use observation if available, otherwise use Mean (0.0 normalized)
-        current_state = pd.Series(index=self.scm.graph.nodes(), dtype=float)
-        full_obs = pd.Series(index=self.scm.graph.nodes(), dtype=float)
-        full_obs.update(observation)
-        
-        # Normalize start state
-        current_state = (full_obs - self.scm.data_stats['mean']) / self.scm.data_stats['std']
-        current_state = current_state.fillna(0.0) # Fill unknown starts with Mean
-        
-        # Apply Intervention
-        for node, value in intervention.items():
-            norm_val = (value - self.scm.data_stats['mean'][node]) / self.scm.data_stats['std'][node]
-            current_state[node] = norm_val
+    def estimate_counterfactual(
+        self, observation: pd.Series, intervention: Dict[str, float]
+    ) -> pd.Series:
+        """Backward-compatible wrapper returning counterfactual Series."""
+        return self.run(observation, intervention)["counterfactual"]
 
-        # 3. Prediction (Propagate)
-        topo_order = list(nx.topological_sort(self.scm.graph))
-        
-        for node in topo_order:
+    def run(
+        self, observation: pd.Series, intervention: Dict[str, float]
+    ) -> Dict[str, Any]:
+        """
+        Pearl's 3-step counterfactual engine (Abduction -> Action -> Prediction).
+        Returns counterfactual values, inferred exogenous noise (original scale),
+        and the list of causally downstream affected nodes.
+        """
+        nodes = list(self.scm.graph.nodes())
+        unknown_int = [k for k in intervention if k not in nodes]
+        if unknown_int:
+            raise ValueError(f"Intervention node(s) not in SCM graph: {', '.join(unknown_int)}")
+
+        u_noise = self._abduct_noise(observation)
+
+        # Build baseline state in normalized space
+        full_obs = pd.Series(index=nodes, dtype=float)
+        for k, v in observation.items():
+            if k in full_obs.index and v is not None and not pd.isna(v):
+                full_obs[k] = float(v)
+
+        current_state = (
+            (full_obs - self.scm.data_stats["mean"]) / self.scm.data_stats["std"]
+        ).fillna(0.0)
+
+        # Baseline values (filled with mean where unobserved) for fair comparison
+        baseline_vals = current_state * self.scm.data_stats["std"] + self.scm.data_stats["mean"]
+
+        # Step 2 (Action): apply hard intervention do(X = x)
+        for node, value in intervention.items():
+            mean = float(self.scm.data_stats["mean"][node])
+            std = float(self.scm.data_stats["std"][node])
+            current_state[node] = (float(value) - mean) / std
+
+        # Step 3 (Prediction): propagate in topological order keeping U fixed
+        for node in nx.topological_sort(self.scm.graph):
             if node in intervention:
                 continue
-                
             parents = list(self.scm.graph.predecessors(node))
-            if not parents:
+            if not parents or node not in self.scm.models:
                 continue
-            
+
             parent_vals = current_state[parents].values.astype(np.float32)
             model = self.scm.models[node]
-            
+            model.eval()
             with torch.no_grad():
-                pred_effect = model(torch.tensor(parent_vals, dtype=torch.float32)).item()
-
+                pred_effect = float(
+                    model(torch.tensor(parent_vals, dtype=torch.float32).unsqueeze(0)).item()
+                )
             current_state[node] = pred_effect + u_noise[node]
 
-        # De-normalize
-        result = current_state * self.scm.data_stats['std'] + self.scm.data_stats['mean']
-        return result
+        cf_series = current_state * self.scm.data_stats["std"] + self.scm.data_stats["mean"]
+        # Denormalized exogenous noise magnitude
+        noise_orig = {
+            n: float(u_noise[n] * float(self.scm.data_stats["std"][n])) for n in nodes
+        }
+        affected: List[str] = self.scm.get_descendants(list(intervention.keys()))
+
+        return {
+            "baseline": baseline_vals,
+            "counterfactual": cf_series,
+            "noise": noise_orig,
+            "affected_nodes": affected,
+        }

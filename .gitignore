@@ -1,13 +1,15 @@
-
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 .env
 .DS_Store
+.pytest_cache/
 
 data/rcie.duckdb
+data/users.db
 data/models/*.pkl
+data/temp/
 
 node_modules/
 dist/

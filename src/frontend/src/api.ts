@@ -1,103 +1,186 @@
 import axios from 'axios';
 
-//const API_URL = (import.meta.env.VITE_API_URL || "https://ssshaise-rcie.hf.space").replace(/\/$/, "");
-const API_URL = "https://ssshaise-rcie.hf.space";
+// Honors VITE_API_URL for local development, falls back to the deployed HF Space
+export const DEFAULT_API_URL = (
+  import.meta.env.VITE_API_URL || 'https://ssshaise-rcie.hf.space'
+).replace(/\/$/, '');
 
-type Edge = string[];
+let currentApiUrl = DEFAULT_API_URL;
+
+export const getApiUrl = () => currentApiUrl;
+export const setApiUrl = (url: string) => {
+  currentApiUrl = (url || DEFAULT_API_URL).replace(/\/$/, '');
+};
+
+export type Edge = [string, string];
+
+export interface Constraints {
+  required: Edge[];
+  forbidden: Edge[];
+}
+
+export interface DatasetInfo {
+  id: string;
+  name: string;
+  domain: string;
+  description: string;
+  path: string;
+  is_builtin: boolean;
+  columns: string[];
+  row_count: number;
+  recommended_control?: string;
+  recommended_target?: string;
+}
+
+const client = () => axios.create({ baseURL: currentApiUrl, timeout: 120000 });
 
 export const api = {
-    // --- CORE FUNCTIONS ---
+  health: async () => {
+    const res = await client().get('/health', { timeout: 10000 });
+    return res.data;
+  },
 
-    discover: async (
-        datasetPath: string, method: string,
-        useLLM: boolean = true,         
-        domain: string = "general",     
-        userConstraints: any = {}
-    ) => {
-        try {
-            const res = await axios.post(`${API_URL}/discover`, 
-                { dataset_path: datasetPath, method, use_llm: useLLM, domain: domain, user_constraints: userConstraints }
-            );
-            return res.data;
-        } catch (error) {
-            console.error("Discovery API Error:", error);
-            throw error; // Re-throw so the UI can show a notification
-        }
-    },
+  rootStatus: async () => {
+    const res = await client().get('/', { timeout: 10000 });
+    return res.data;
+  },
 
-    explain: async (edges: Edge[]) => {
-        try {
-            const res = await axios.post(`${API_URL}/explain`, { edges, context: "System Simulation" });
-            return res.data;
-        } catch (error) {
-            console.error("Explanation API Error:", error);
-            return { narrative: "Could not generate explanation at this time." }; // Fallback
-        }
-    },
+  getModelStatus: async () => {
+    const res = await client().get('/model/status');
+    return res.data;
+  },
 
-    fitSCM: async (datasetPath: string, edges: Edge[], epochs: number) => {
-        const res = await axios.post(`${API_URL}/fit_scm`, { 
-            dataset_path: datasetPath, 
-            dag_edges: edges, 
-            epochs 
-        });
-        return res.data;
-    },
+  listDatasets: async () => {
+    const res = await client().get('/datasets');
+    return res.data;
+  },
 
-    counterfactual: async (obs: any, intervention: any, edges: Edge[], datasetPath: string) => {
-        const res = await axios.post(`${API_URL}/counterfactual`, {
-            observation: obs,
-            intervention: intervention,
-            dag_edges: edges,
-            dataset_path: datasetPath
-        });
-        return res.data;
-    },
+  previewDataset: async (datasetId: string, limit = 8) => {
+    const res = await client().get(`/datasets/${encodeURIComponent(datasetId)}/preview`, {
+      params: { limit },
+    });
+    return res.data;
+  },
 
-    simulate: async (intervention: any, edges: Edge[], datasetPath: string) => {
-        const res = await axios.post(`${API_URL}/simulate`, {
-            intervention: intervention,
-            n_samples: 1000,
-            dag_edges: edges,
-            dataset_path: datasetPath
-        });
-        return res.data;
-    },
+  uploadDataset: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await client().post('/upload', formData);
+    return res.data;
+  },
 
-    optimize: async (targetNode: string, targetValue: number, controlNode: string, edges: Edge[], datasetPath: string) => {
-        const res = await axios.post(`${API_URL}/optimize`, {
-            target_node: targetNode,
-            target_value: targetValue,
-            control_node: controlNode,
-            dag_edges: edges,
-            dataset_path: datasetPath
-        });
-        return res.data;
-    },
+  discover: async (
+    datasetPath: string,
+    method: string,
+    useLLM: boolean = false,
+    domain: string = 'general dataset',
+    userConstraints: Constraints = { required: [], forbidden: [] }
+  ) => {
+    const res = await client().post('/discover', {
+      dataset_path: datasetPath,
+      method,
+      use_llm: useLLM,
+      domain,
+      user_constraints: userConstraints,
+    });
+    return res.data;
+  },
 
-    // --- FILE UPLOAD ---
-    
-    uploadDataset: async (file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        
-        // Axios automatically sets Content-Type to multipart/form-data for FormData
-        const res = await axios.post(`${API_URL}/upload`, formData);
-        return res.data;
-    },
+  explain: async (edges: Edge[], context: string = 'decision system') => {
+    const res = await client().post('/explain', { edges, context });
+    return res.data;
+  },
 
-    // --- HISTORY ---
+  fitSCM: async (datasetPath: string, edges: Edge[], epochs: number) => {
+    const res = await client().post('/fit_scm', {
+      dataset_path: datasetPath,
+      dag_edges: edges,
+      epochs,
+    });
+    return res.data;
+  },
 
-    saveHistory: async (email: string, type: string, inputs: any, results: any) => {
-        await axios.post(`${API_URL}/history/save`, { email, type, inputs, results });
-    },
+  counterfactual: async (
+    observation: Record<string, number>,
+    intervention: Record<string, number>,
+    edges: Edge[],
+    datasetPath: string
+  ) => {
+    const res = await client().post('/counterfactual', {
+      observation,
+      intervention,
+      dag_edges: edges,
+      dataset_path: datasetPath,
+    });
+    return res.data;
+  },
 
-    getHistory: async (email: string) => {
-        const res = await axios.get(`${API_URL}/history/${email}`);
-        return res.data;
-    },
+  simulate: async (
+    intervention: Record<string, number>,
+    edges: Edge[],
+    datasetPath: string,
+    nSamples = 1000
+  ) => {
+    const res = await client().post('/simulate', {
+      intervention,
+      n_samples: nSamples,
+      dag_edges: edges,
+      dataset_path: datasetPath,
+    });
+    return res.data;
+  },
 
-    clearHistory: async (email: string) => {
-        await axios.delete(`${API_URL}/history/${email}`);
-    }
+  ate: async (
+    control: Record<string, number>,
+    treatment: Record<string, number>,
+    targetNode: string,
+    edges: Edge[],
+    datasetPath: string,
+    nSamples = 2000
+  ) => {
+    const res = await client().post('/ate', {
+      control,
+      treatment,
+      target_node: targetNode,
+      n_samples: nSamples,
+      dag_edges: edges,
+      dataset_path: datasetPath,
+    });
+    return res.data;
+  },
+
+  optimize: async (
+    targetNode: string,
+    targetValue: number,
+    controlNode: string,
+    edges: Edge[],
+    datasetPath: string
+  ) => {
+    const res = await client().post('/optimize', {
+      target_node: targetNode,
+      target_value: targetValue,
+      control_node: controlNode,
+      dag_edges: edges,
+      dataset_path: datasetPath,
+    });
+    return res.data;
+  },
+
+  streamUpdate: async (events: Record<string, number>[], lr = 0.005) => {
+    const res = await client().post('/stream/update', { events, lr });
+    return res.data;
+  },
+
+  saveHistory: async (email: string, type: string, inputs: any, results: any) => {
+    await client().post('/history/save', { email, type, inputs, results });
+  },
+
+  getHistory: async (email: string) => {
+    const res = await client().get(`/history/${encodeURIComponent(email)}`);
+    return res.data;
+  },
+
+  clearHistory: async (email: string) => {
+    await client().delete(`/history/${encodeURIComponent(email)}`);
+  },
 };

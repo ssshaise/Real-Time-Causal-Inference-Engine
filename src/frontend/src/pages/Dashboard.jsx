@@ -1,510 +1,645 @@
-// src/frontend/src/pages/Dashboard.jsx
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Activity, Network, BrainCircuit, GitPullRequest, LineChart, ArrowRight, Play, 
-  RotateCcw, ChevronDown, CheckCircle2, ArrowLeft, Target, Download, 
-  UploadCloud, HardDrive, AlertTriangle, History, Clock, Trash2
-} from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ErrorBar } from 'recharts';
-import ForceGraph2D from 'react-force-graph-2d';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { api } from '../api';
+import {
+  ArrowLeft,
+  BrainCircuit,
+  Download,
+  FileJson,
+  GitBranch,
+  GitPullRequest,
+  Network,
+  Radio,
+  Scale,
+  Settings2,
+} from 'lucide-react';
+import { api, DEFAULT_API_URL, getApiUrl, setApiUrl } from '../api';
+import ToastStack from '../components/Toast';
+import DiscoveryTab from '../components/studio/DiscoveryTab';
+import ModelTab from '../components/studio/ModelTab';
+import InterveneTab from '../components/studio/InterveneTab';
+import CounterfactualTab from '../components/studio/CounterfactualTab';
+import StreamTab from '../components/studio/StreamTab';
 
-const DEFAULT_PATH = "data/raw/ecommerce_data.csv";
-
-// --- COMPACT UI COMPONENTS (Reduced Padding) ---
-const TabButton = ({ id, icon: Icon, label, activeTab, setActiveTab }) => (
-  <button
-    onClick={() => setActiveTab(id)}
-    className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm transition-all duration-200 ${
-      activeTab === id 
-        ? 'bg-brand-600 text-white shadow-lg shadow-brand-500/25 scale-105' 
-        : 'text-gray-500 hover:text-white hover:bg-white/5'
-    }`}
-  >
-    <Icon size={16} />
-    {label}
-  </button>
-);
-
-const InputField = ({ label, value, onChange, type = "text", disabled = false, placeholder = "" }) => (
-  <div className="w-full">
-    {label && <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">{label}</label>}
-    <input
-      type={type}
-      value={value}
-      onChange={onChange}
-      disabled={disabled}
-      placeholder={placeholder}
-      className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-brand-500 transition-all disabled:opacity-50"
-    />
-  </div>
-);
-
-const SelectField = ({ label, value, onChange, options }) => (
-  <div className="w-full">
-      {label && <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">{label}</label>}
-      <div className="relative">
-        <select
-          value={value}
-          onChange={onChange}
-          className="w-full appearance-none bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-brand-500 transition-all cursor-pointer"
-        >
-          {options.map((o, i) => <option key={i} value={o.value} className="bg-[#1e1e1e]">{o.label}</option>)}
-        </select>
-        <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" size={14} />
-      </div>
-  </div>
-);
+const TABS = [
+  { id: 'discovery', label: 'Data & Discovery', icon: Network },
+  { id: 'model', label: 'Causal Model', icon: BrainCircuit },
+  { id: 'intervene', label: 'Intervene & ATE', icon: Scale },
+  { id: 'counterfactual', label: 'Counterfactuals', icon: GitPullRequest },
+  { id: 'stream', label: 'Live Stream', icon: Radio },
+];
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const userEmail = 'anonymous';
-  
-  // UI State
-  const [activeTab, setActiveTab] = useState(0);
+
+  const [activeTab, setActiveTab] = useState('discovery');
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState([]);
-  
-  // Data State
-  const [currentDataset, setCurrentDataset] = useState(DEFAULT_PATH);
-  const [uploadMsg, setUploadMsg] = useState("");
+  const [toasts, setToasts] = useState([]);
 
-  // Discovery State
+  // Backend health & endpoint config
+  const [apiStatus, setApiStatus] = useState('checking'); // 'online' | 'offline' | 'checking'
+  const [llmAvailable, setLlmAvailable] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [apiInput, setApiInput] = useState(getApiUrl());
+
+  // Datasets
+  const [datasets, setDatasets] = useState([]);
+  const [currentDataset, setCurrentDataset] = useState('data/raw/ai_eval_telemetry.csv');
+  const [preview, setPreview] = useState(null);
+
+  // Discovery state
+  const [algoMethod, setAlgoMethod] = useState('pc');
+  const [useLLM, setUseLLM] = useState(false);
+  const [domain, setDomain] = useState('');
   const [edges, setEdges] = useState([]);
-  const [graphData, setGraphData] = useState({ nodes: [], links: [] });
-  const [explanation, setExplanation] = useState("");
-  const [algoMethod, setAlgoMethod] = useState('pc'); 
-  const [useLLM, setUseLLM] = useState(true);
-  const [domain, setDomain] = useState("");
+  const [nodes, setNodes] = useState([]);
+  const [discoveryMeta, setDiscoveryMeta] = useState(null);
+  const [constraints, setConstraints] = useState({ required: [], forbidden: [] });
+  const [explanation, setExplanation] = useState(null);
 
-  // Training State
-  const [epochs, setEpochs] = useState(100);
-  const [trainMsg, setTrainMsg] = useState("");
-  
-  // Analysis State
-  const [allNodes, setAllNodes] = useState([]);
-  const [obsNode1, setObsNode1] = useState('');
-  const [obsVal1, setObsVal1] = useState(0);
-  const [obsNode2, setObsNode2] = useState('');
-  const [obsVal2, setObsVal2] = useState(0); 
-  const [intNode, setIntNode] = useState('');
-  const [intVal, setIntVal] = useState(0);
-  const [cfResult, setCfResult] = useState(null);
-  
-  const [simNode, setSimNode] = useState('');
-  const [simVal, setSimVal] = useState(0);
-  const [simData, setSimData] = useState([]);
-  
-  const [goalTarget, setGoalTarget] = useState('');
-  const [goalValue, setGoalValue] = useState(0);
-  const [goalControl, setGoalControl] = useState('');
+  // Model state
+  const [epochs, setEpochs] = useState(120);
+  const [modelStatus, setModelStatus] = useState(null);
+
+  // Analysis state
+  const [simResult, setSimResult] = useState(null);
+  const [ateResult, setAteResult] = useState(null);
   const [optResult, setOptResult] = useState(null);
-  
-  const graphWrapperRef = useRef(null);
-  const [graphDimensions, setGraphDimensions] = useState({ w: 600, h: 500 });
+  const [cfResult, setCfResult] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [streamLog, setStreamLog] = useState([]);
 
-  //EFFECTS 
-  useEffect(() => {
-    document.documentElement.classList.add('dark');
-    document.body.style.backgroundColor = '#0a0a0a';
-    loadHistory();
-    return () => {
-        document.body.style.backgroundColor = '';
-    };
+  const notify = useCallback((type, message, title = '') => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, title, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
   }, []);
 
-  const loadHistory = async () => {
-      try {
-          const data = await api.getHistory(userEmail);
-          setHistory(data);
-      } catch (e) { console.error("Failed to load history", e); }
-  };
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
-  useEffect(() => {
-    if (graphWrapperRef.current) {
-      setGraphDimensions({ w: graphWrapperRef.current.offsetWidth, h: 500 });
-    }
-  }, [activeTab, graphData]);
+  const bootstrap = useCallback(async () => {
+    setApiStatus('checking');
+    try {
+      const health = await api.health();
+      setApiStatus('online');
+      setLlmAvailable(Boolean(health.llm_available));
 
-  useEffect(() => {
-    const uniqueNodes = new Set();
-    edges.forEach(e => { uniqueNodes.add(e[0]); uniqueNodes.add(e[1]); });
-    const sorted = Array.from(uniqueNodes).sort();
-    setAllNodes(sorted);
-    
-    if (sorted.length > 0) {
-      if (!obsNode1) setObsNode1(sorted[0]);
-      if (!intNode) setIntNode(sorted[0]);
-      if (!simNode) setSimNode(sorted[0]);
-      if (!goalTarget) setGoalTarget(sorted[0]);
-      if (!goalControl) setGoalControl(sorted[0]);
-    }
-  }, [edges]);
+      const [dsRes, modelRes, histRes] = await Promise.allSettled([
+        api.listDatasets(),
+        api.getModelStatus(),
+        api.getHistory(userEmail),
+      ]);
 
-  //HANDLERS 
-
-  const handleLogout = () => {
-      localStorage.removeItem('user_email');
-      navigate('/');
-  };
-
-  const handleClearHistory = async () => {
-      if(confirm("Are you sure you want to clear all history?")) {
-          await api.clearHistory(userEmail);
-          setHistory([]);
+      if (dsRes.status === 'fulfilled' && dsRes.value?.datasets?.length) {
+        const list = dsRes.value.datasets;
+        setDatasets(list);
+        const preferred = list.find((d) => d.id === 'ai_eval_telemetry') || list[0];
+        setCurrentDataset(preferred.path);
+        setDomain(preferred.domain || '');
+        try {
+          const prev = await api.previewDataset(preferred.id, 8);
+          setPreview(prev);
+          setNodes(prev.numeric_columns || []);
+        } catch {
+          // preview optional
+        }
       }
+
+      if (modelRes.status === 'fulfilled') {
+        setModelStatus(modelRes.value);
+        if (modelRes.value?.edges?.length && edges.length === 0) {
+          setEdges(modelRes.value.edges);
+          setNodes(modelRes.value.nodes || []);
+        }
+      }
+
+      if (histRes.status === 'fulfilled' && Array.isArray(histRes.value)) {
+        setHistory(histRes.value);
+      }
+    } catch (err) {
+      setApiStatus('offline');
+      notify(
+        'error',
+        `Cannot reach backend at ${getApiUrl()}. If using Hugging Face Spaces, it may be waking up — or point Settings to http://localhost:8000.`,
+        'Backend unreachable'
+      );
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    bootstrap();
+  }, []);
+
+  const allNodes = useMemo(() => {
+    const s = new Set(nodes);
+    edges.forEach(([u, v]) => {
+      s.add(u);
+      s.add(v);
+    });
+    return Array.from(s);
+  }, [nodes, edges]);
+
+  const activeDatasetInfo = useMemo(
+    () => datasets.find((d) => d.path === currentDataset),
+    [datasets, currentDataset]
+  );
+
+  const dataStats = useMemo(() => {
+    if (preview?.stats && Object.keys(preview.stats).length > 0) return preview.stats;
+    return modelStatus?.data_stats || {};
+  }, [preview, modelStatus]);
+
+  const handleSelectDataset = async (ds) => {
+    setCurrentDataset(ds.path);
+    setDomain(ds.domain || '');
+    setEdges([]);
+    setExplanation(null);
+    setDiscoveryMeta(null);
+    setConstraints({ required: [], forbidden: [] });
+    setSimResult(null);
+    setAteResult(null);
+    setOptResult(null);
+    setCfResult(null);
+    try {
+      const prev = await api.previewDataset(ds.id, 8);
+      setPreview(prev);
+      setNodes(prev.numeric_columns || []);
+      notify('info', `Loaded ${ds.name} (${prev.rows.toLocaleString()} rows).`);
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Could not preview dataset.');
+    }
   };
 
-  const handleFileUpload = async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-
+  const handleUploadFile = async (file) => {
     setLoading(true);
     try {
-        const res = await api.uploadDataset(file);
+      const res = await api.uploadDataset(file);
+      notify('success', res.message || `Uploaded ${file.name}`);
+      const dsList = await api.listDatasets();
+      setDatasets(dsList.datasets || []);
+      const uploaded = (dsList.datasets || []).find((d) => d.path === res.filename);
+      if (uploaded) {
+        await handleSelectDataset(uploaded);
+      } else {
         setCurrentDataset(res.filename);
-        setUploadMsg(`Uploaded: ${file.name}`);
-    } catch (e) {
-        alert("Upload Failed");
+        setNodes(res.numeric_columns || []);
+      }
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Upload failed.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-const handleDiscover = async () => {
+  const handleDiscover = async () => {
     setLoading(true);
     try {
-      const data = await api.discover(currentDataset, algoMethod, useLLM, domain);
-      
-      setEdges(data.edges);
-      const uniqueNodes = new Set();
-      if(data.nodes) data.nodes.forEach(n => uniqueNodes.add(n));
-      
-      const links = data.edges.map(e => ({ source: e[0], target: e[1] }));
-      const nodes = Array.from(uniqueNodes).map(n => ({ id: n, name: n, val: 5 }));
-      setGraphData({ nodes, links });
-    } catch (e) { 
-        console.error(e);
-        alert("Discovery Error. Is backend running?"); 
+      const data = await api.discover(
+        currentDataset,
+        algoMethod,
+        useLLM,
+        domain || activeDatasetInfo?.domain || 'general dataset',
+        constraints
+      );
+      setEdges(data.edges || []);
+      setNodes(data.nodes || []);
+      setDiscoveryMeta(data);
+      setExplanation(null);
+      notify(
+        'success',
+        `Found ${data.edges?.length ?? 0} directed edges using ${data.method.toUpperCase()}.`,
+        'Discovery complete'
+      );
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Discovery failed.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
+  };
+
+  const handleAddEdge = (src, dst) => {
+    if (edges.some(([u, v]) => u === src && v === dst)) return;
+    setEdges((prev) => [...prev, [src, dst]]);
+    setConstraints((prev) => ({
+      required: [...prev.required.filter(([u, v]) => !(u === src && v === dst)), [src, dst]],
+      forbidden: prev.forbidden.filter(([u, v]) => !(u === src && v === dst)),
+    }));
+    notify('info', `Added edge ${src} → ${dst} (pinned).`);
+  };
+
+  const handleRemoveEdge = (src, dst) => {
+    setEdges((prev) => prev.filter(([u, v]) => !(u === src && v === dst)));
+    setConstraints((prev) => ({
+      ...prev,
+      required: prev.required.filter(([u, v]) => !(u === src && v === dst)),
+    }));
+  };
+
+  const handleToggleRequired = (src, dst) => {
+    setConstraints((prev) => {
+      const exists = prev.required.some(([u, v]) => u === src && v === dst);
+      return {
+        ...prev,
+        required: exists
+          ? prev.required.filter(([u, v]) => !(u === src && v === dst))
+          : [...prev.required, [src, dst]],
+      };
+    });
+  };
+
+  const handleAddForbidden = (src, dst) => {
+    setConstraints((prev) => ({
+      ...prev,
+      forbidden: prev.forbidden.some(([u, v]) => u === src && v === dst)
+        ? prev.forbidden
+        : [...prev.forbidden, [src, dst]],
+    }));
+  };
+
+  const handleRemoveForbidden = (src, dst) => {
+    setConstraints((prev) => ({
+      ...prev,
+      forbidden: prev.forbidden.filter(([u, v]) => !(u === src && v === dst)),
+    }));
   };
 
   const handleExplain = async () => {
     setLoading(true);
     try {
-      const data = await api.explain(edges);
-      setExplanation(data.narrative);
-    } catch (e) { alert("AI Explanation Failed"); }
-    setLoading(false);
+      const res = await api.explain(edges, domain || activeDatasetInfo?.name || 'causal system');
+      setExplanation(res);
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Explanation failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleTrain = async () => {
     setLoading(true);
     try {
-      await api.fitSCM(currentDataset, edges, epochs);
-      setTrainMsg("✓ Neural SCM Model Trained Successfully");
-    } catch (e) { alert("Training Failed"); }
-    setLoading(false);
+      const res = await api.fitSCM(currentDataset, edges, epochs);
+      setModelStatus(res.model);
+      notify('success', res.message, 'SCM trained');
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'SCM training failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleCounterfactual = async () => {
+  const refreshHistory = async () => {
     try {
-      const observation = { [obsNode1]: Number(obsVal1) };
-      if (obsNode2 && obsNode2 !== "") { observation[obsNode2] = Number(obsVal2); }
-      const intervention = { [intNode]: Number(intVal) };
-      
+      const h = await api.getHistory(userEmail);
+      if (Array.isArray(h)) setHistory(h);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const handleSimulate = async (intervention) => {
+    setLoading(true);
+    try {
+      const res = await api.simulate(intervention, edges, currentDataset, 1000);
+      setSimResult(res);
+      await api.saveHistory(userEmail, 'simulation', { intervention }, res);
+      refreshHistory();
+      notify('success', 'Simulated 1,000 calibrated post-intervention draws.');
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Simulation failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleComputeATE = async (control, treatment, targetNode) => {
+    setLoading(true);
+    try {
+      const res = await api.ate(control, treatment, targetNode, edges, currentDataset, 2000);
+      setAteResult(res);
+      await api.saveHistory(userEmail, 'ate', { control, treatment, targetNode }, res);
+      refreshHistory();
+      notify('success', `Estimated ATE on ${targetNode}: ${res.ate >= 0 ? '+' : ''}${res.ate?.toFixed(3)}`);
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'ATE calculation failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOptimize = async (targetNode, targetValue, controlNode) => {
+    setLoading(true);
+    try {
+      const res = await api.optimize(targetNode, targetValue, controlNode, edges, currentDataset);
+      setOptResult(res);
+      notify(res.has_causal_path ? 'success' : 'info', res.message);
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Optimization failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCounterfactual = async (observation, intervention) => {
+    setLoading(true);
+    try {
       const res = await api.counterfactual(observation, intervention, edges, currentDataset);
       setCfResult(res);
-
       await api.saveHistory(userEmail, 'counterfactual', { observation, intervention }, res);
-      loadHistory();
-    } catch (e) { 
-        const msg = e.response?.data?.detail || "Unknown error";
-        alert(`Analysis Failed: ${msg}`); 
+      refreshHistory();
+      notify('success', 'Counterfactual computed via Pearl 3-step method.');
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Counterfactual failed.');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleSimulate = async () => {
+  const handleStreamUpdate = async (events, lr) => {
+    setLoading(true);
     try {
-      const intervention = { [simNode]: Number(simVal) };
-      const res = await api.simulate(intervention, edges, currentDataset);
-      
-      const chartData = Object.keys(res.mean_outcomes).map(k => ({ 
-        name: k, 
-        value: res.mean_outcomes[k],
-        error: [res.lower_ci?.[k] ?? res.mean_outcomes[k], res.upper_ci?.[k] ?? res.mean_outcomes[k]]
-      }));
-      setSimData(chartData);
-
-      await api.saveHistory(userEmail, 'simulation', { intervention }, res);
-      loadHistory();
-    } catch (e) { 
-        const msg = e.response?.data?.detail || e.message || "Unknown error";
-        alert(`Simulation Failed: ${msg}`); 
+      const res = await api.streamUpdate(events, lr);
+      setStreamLog((prev) => [...prev, { step: prev.length + 1, ...res }]);
+      const status = await api.getModelStatus();
+      setModelStatus(status);
+      notify('success', `Online update #${res.total_stream_updates} applied (loss ${res.avg_loss.toFixed(5)}).`);
+    } catch (err) {
+      notify('error', err.response?.data?.detail || 'Stream update failed.');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleOptimize = async () => {
-      try {
-          const res = await api.optimize(goalTarget, Number(goalValue), goalControl, edges, currentDataset);
-          setOptResult(res);
-      } catch (e) { alert("Optimization Failed"); }
+  const handleClearHistory = async () => {
+    try {
+      await api.clearHistory(userEmail);
+      setHistory([]);
+      notify('info', 'Analysis history cleared.');
+    } catch {
+      notify('error', 'Failed to clear history.');
+    }
   };
 
-  const handleDownloadPDF = async () => {
-      const element = document.getElementById('dashboard-content');
-      const canvas = await html2canvas(element);
+  const handleExportJSON = () => {
+    const bundle = {
+      exported_at: new Date().toISOString(),
+      dataset: currentDataset,
+      algorithm: algoMethod,
+      edges,
+      constraints,
+      model_status: modelStatus,
+      explanation,
+      last_ate: ateResult,
+      last_simulation: simResult,
+      last_counterfactual: cfResult,
+      last_optimization: optResult,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rcie_report_${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('success', 'Exported JSON causal report.');
+  };
+
+  const handleExportPDF = async () => {
+    const el = document.getElementById('studio-workspace');
+    if (!el) return;
+    try {
+      const canvas = await html2canvas(el, { backgroundColor: '#09090b', scale: 1.5 });
       const imgData = canvas.toDataURL('image/png');
       const pdf = new jsPDF('l', 'mm', 'a4');
-      const imgProps = pdf.getImageProperties(imgData);
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (imgProps.height * pdfWidth) / imgProps.width;
-      pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
-      pdf.save("RCIE_Executive_Report.pdf");
+      const props = pdf.getImageProperties(imgData);
+      const pdfW = pdf.internal.pageSize.getWidth();
+      const pdfH = (props.height * pdfW) / props.width;
+      pdf.addImage(imgData, 'PNG', 0, 0, pdfW, Math.min(pdfH, pdf.internal.pageSize.getHeight()));
+      pdf.save(`rcie_snapshot_${Date.now()}.pdf`);
+      notify('success', 'Exported PDF snapshot.');
+    } catch {
+      notify('error', 'PDF export failed.');
+    }
+  };
+
+  const saveApiEndpoint = () => {
+    setApiUrl(apiInput.trim() || DEFAULT_API_URL);
+    setShowSettings(false);
+    bootstrap();
   };
 
   return (
-    <div className="h-screen bg-[#0a0a0a] text-white font-sans selection:bg-brand-500 selection:text-white overflow-hidden flex flex-col">
-      <nav className="shrink-0 z-50 bg-[#0a0a0a]/80 backdrop-blur-md border-b border-white/10 px-6 py-3">
-        <div className="max-w-7xl mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-4">
-            <button onClick={() => navigate('/')} className="p-2 rounded-xl hover:bg-white/10 transition text-gray-400"><ArrowLeft size={18} /></button>
-            <div className="text-lg font-bold flex items-center gap-2">
-              <Activity className="text-brand-600 w-5 h-5" /> RCIE Platform
+    <div className="min-h-screen bg-[#09090b] text-zinc-100 flex flex-col">
+      {/* TOP BAR */}
+      <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#09090b]/90 backdrop-blur-xl">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => navigate('/')}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+              title="Back to overview"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-indigo-400" />
+              <span className="font-semibold text-sm tracking-tight text-white">RCIE Studio</span>
+            </div>
+
+            <button
+              onClick={() => setShowSettings(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] transition"
+              title="Configure API endpoint"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  apiStatus === 'online'
+                    ? 'bg-emerald-400'
+                    : apiStatus === 'checking'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-rose-400'
+                }`}
+              />
+              <span className="text-zinc-300">{apiStatus}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowSettings(true)}
+              className="p-2 rounded-lg border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] text-zinc-300 transition"
+              title="API settings"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={handleExportJSON}
+              className="px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 transition"
+            >
+              <FileJson className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="hidden md:inline">JSON</span>
+            </button>
+            <button
+              onClick={handleExportPDF}
+              className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export PDF</span>
+            </button>
+          </div>
+        </div>
+
+        {/* SUB-NAV TABS */}
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto custom-scrollbar border-t border-white/[0.05]">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative px-3.5 py-2.5 text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap transition ${
+                  active ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Icon className={`w-3.5 h-3.5 ${active ? 'text-indigo-400' : 'text-zinc-500'}`} />
+                {tab.label}
+                {active && (
+                  <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-indigo-500 rounded-full" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* WORKSPACE */}
+      <main id="studio-workspace" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6">
+        {activeTab === 'discovery' && (
+          <DiscoveryTab
+            datasets={datasets}
+            currentDataset={currentDataset}
+            onSelectDataset={handleSelectDataset}
+            preview={preview}
+            onUploadFile={handleUploadFile}
+            algoMethod={algoMethod}
+            setAlgoMethod={setAlgoMethod}
+            useLLM={useLLM}
+            setUseLLM={setUseLLM}
+            domain={domain}
+            setDomain={setDomain}
+            edges={edges}
+            allNodes={allNodes}
+            discoveryMeta={discoveryMeta}
+            constraints={constraints}
+            onAddEdge={handleAddEdge}
+            onRemoveEdge={handleRemoveEdge}
+            onToggleRequired={handleToggleRequired}
+            onAddForbidden={handleAddForbidden}
+            onRemoveForbidden={handleRemoveForbidden}
+            onRunDiscovery={handleDiscover}
+            explanation={explanation}
+            onExplain={handleExplain}
+            loading={loading}
+            llmAvailable={llmAvailable}
+            onContinueToModel={() => setActiveTab('model')}
+          />
+        )}
+
+        {activeTab === 'model' && (
+          <ModelTab
+            edges={edges}
+            epochs={epochs}
+            setEpochs={setEpochs}
+            modelStatus={modelStatus}
+            onTrain={handleTrain}
+            loading={loading}
+            onContinueToIntervene={() => setActiveTab('intervene')}
+          />
+        )}
+
+        {activeTab === 'intervene' && (
+          <InterveneTab
+            allNodes={allNodes}
+            dataStats={dataStats}
+            modelFitted={Boolean(modelStatus?.is_fitted)}
+            recommendedControl={activeDatasetInfo?.recommended_control}
+            recommendedTarget={activeDatasetInfo?.recommended_target}
+            onSimulate={handleSimulate}
+            onComputeATE={handleComputeATE}
+            onOptimize={handleOptimize}
+            simResult={simResult}
+            ateResult={ateResult}
+            optResult={optResult}
+            loading={loading}
+          />
+        )}
+
+        {activeTab === 'counterfactual' && (
+          <CounterfactualTab
+            allNodes={allNodes}
+            dataStats={dataStats}
+            preview={preview}
+            onRunCounterfactual={handleCounterfactual}
+            cfResult={cfResult}
+            history={history}
+            onClearHistory={handleClearHistory}
+            loading={loading}
+          />
+        )}
+
+        {activeTab === 'stream' && (
+          <StreamTab
+            allNodes={allNodes}
+            dataStats={dataStats}
+            preview={preview}
+            modelFitted={Boolean(modelStatus?.is_fitted)}
+            onStreamUpdate={handleStreamUpdate}
+            streamLog={streamLog}
+            loading={loading}
+          />
+        )}
+      </main>
+
+      {/* API SETTINGS MODAL */}
+      {showSettings && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#111114] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-sm font-semibold text-white">Backend API Endpoint</h3>
+            <p className="text-xs text-zinc-400">
+              Defaults to <span className="font-mono text-zinc-200">{DEFAULT_API_URL}</span>. For local development, point this to <span className="font-mono text-zinc-200">http://localhost:8000</span>.
+            </p>
+            <input
+              type="text"
+              value={apiInput}
+              onChange={(e) => setApiInput(e.target.value)}
+              className="w-full rounded-lg bg-zinc-900 border border-white/[0.12] px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-500"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setShowSettings(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveApiEndpoint}
+                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+              >
+                Save &amp; Reconnect
+              </button>
             </div>
           </div>
-          <div className="flex gap-2 bg-white/5 p-1 rounded-xl hidden md:flex">
-             <TabButton id={0} icon={Network} label="Discovery" activeTab={activeTab} setActiveTab={setActiveTab} />
-             <TabButton id={1} icon={BrainCircuit} label="Training" activeTab={activeTab} setActiveTab={setActiveTab} />
-             <TabButton id={2} icon={GitPullRequest} label="Analysis" activeTab={activeTab} setActiveTab={setActiveTab} />
-          </div>
-          <button onClick={handleDownloadPDF} className="flex items-center gap-2 px-3 py-2 bg-green-600 hover:bg-green-500 text-white rounded-lg font-bold text-xs transition shadow-lg shadow-green-900/20">
-             <Download size={14} /> Export Report
-          </button>
         </div>
-      </nav>
+      )}
 
-      <main id="dashboard-content" className="flex-1 max-w-7xl mx-auto px-6 pt-6 w-full overflow-hidden">
-        <AnimatePresence mode="wait">
-          
-          {/*TAB 0: DISCOVERY*/}
-          {activeTab === 0 && (
-            <motion.div key="discovery" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} className="grid grid-cols-1 lg:grid-cols-12 gap-5 h-full pb-6">
-               <div className="lg:col-span-4 flex flex-col h-full overflow-y-auto pr-2 custom-scrollbar">
-                  <div className="bg-[#161616] border border-white/5 p-5 rounded-2xl shadow-xl shadow-black/5">
-                    <h2 className="text-xl font-bold mb-1">Data Ingestion</h2>
-                    <p className="text-gray-400 text-xs mb-4">Upload observational data (CSV) to map causal structure.</p>
-                    <div className="grid grid-cols-2 gap-2 mb-3">
-                        <label className="flex flex-col items-center justify-center gap-2 p-3 border border-dashed border-white/20 rounded-xl hover:bg-white/5 cursor-pointer transition">
-                            <UploadCloud className="text-brand-500 w-5 h-5" /><span className="text-[10px] font-bold text-gray-400">From PC</span><input type="file" className="hidden" accept=".csv" onChange={handleFileUpload} />
-                        </label>
-                        <button className="flex flex-col items-center justify-center gap-2 p-3 border border-dashed border-white/20 rounded-xl hover:bg-white/5 cursor-not-allowed opacity-50" title="Requires API Key">
-                            <HardDrive className="text-yellow-500 w-5 h-5" /><span className="text-[10px] font-bold text-gray-400">Google Drive</span>
-                        </button>
-                    </div>
-                    {uploadMsg && <div className="mb-3 px-3 py-2 bg-brand-500/10 border border-brand-500/20 rounded-lg flex items-center gap-2"><CheckCircle2 size={14} className="text-brand-500" /><span className="text-[10px] text-brand-200 font-mono truncate">{uploadMsg}</span></div>}
-                    <div className="mb-4 p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-xl">
-                        <div className="flex items-center gap-2 mb-1"><AlertTriangle size={14} className="text-yellow-500" /><span className="text-[10px] font-bold text-yellow-500 uppercase">Data Quality Warning</span></div>
-                        <p className="text-[10px] text-yellow-200/70 leading-relaxed">Ensure data is <strong>clean</strong> and <strong>labeled</strong>.</p>
-                    </div>
-                    <div className="space-y-3 border-t border-white/10 pt-3">
-                      <InputField label="Active Dataset" value={currentDataset.split('/').pop()} disabled />
-                      <SelectField label="Discovery Algorithm" value={algoMethod} onChange={(e) => setAlgoMethod(e.target.value)} options={[{value: 'pc', label: 'PC (Constraint-Based)'}, {value: 'notears', label: 'NOTEARS (Score-Based)'}, {value: 'ges', label: 'GES (Greedy Search)'}, {value: 'grasp', label: 'GRaSP (Permutation - SOTA)'}]} />
-                      
-                      <div className="bg-white/5 p-3 rounded-xl border border-white/10 my-3">
-                        <div className="flex items-center justify-between mb-1">
-                          <div className="flex flex-col">
-                            <span className="text-[10px] font-bold text-brand-400 uppercase tracking-wider">Research Mode</span>
-                            <span className="text-[10px] text-gray-500">Enable LLM Priors</span>
-                          </div>
-                          <button 
-                            onClick={() => setUseLLM(!useLLM)}
-                            className={`relative w-8 h-5 rounded-full transition-colors duration-200 ease-in-out focus:outline-none ${useLLM ? 'bg-brand-500' : 'bg-gray-700'}`}
-                          >
-                            <span 
-                              className={`absolute left-1 top-1 w-3 h-3 bg-white rounded-full transition-transform duration-200 transform ${useLLM ? 'translate-x-3' : 'translate-x-0'}`} 
-                            />
-                          </button>
-                        </div> 
-                        <AnimatePresence>
-                          {useLLM && (
-                            <motion.div 
-                              initial={{ opacity: 0, height: 0 }} 
-                              animate={{ opacity: 1, height: 'auto' }}
-                              exit={{ opacity: 0, height: 0 }} 
-                              className="overflow-hidden"
-                            >
-                              <div className="pt-2">
-                                <InputField 
-                                  placeholder="e.g. Healthcare" 
-                                  value={domain} 
-                                  onChange={(e) => setDomain(e.target.value)}
-                                  label="Domain Context"
-                                />
-                              </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </div>
-
-                      <button onClick={handleDiscover} disabled={loading} className="w-full py-3 bg-brand-600 hover:bg-brand-500 text-white rounded-xl font-bold text-base shadow-lg shadow-brand-500/30 transition-all hover:-translate-y-1 disabled:opacity-50 disabled:hover:translate-y-0 flex items-center justify-center gap-2">
-                        {loading ? <RotateCcw className="animate-spin w-5 h-5" /> : <Play size={18} fill="currentColor" />} Run Discovery
-                      </button>
-                    </div>
-                    {edges.length > 0 && (
-                      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-4 p-3 bg-green-900/20 border border-green-900 rounded-xl">
-                        <div className="flex items-center gap-2 text-green-400 font-bold mb-1 text-xs"><CheckCircle2 size={14} /> Analysis Complete</div>
-                        <p className="text-xs text-green-300 mb-2">Found {edges.length} causal relationships.</p>
-                        <button onClick={handleExplain} className="text-xs font-bold text-brand-600 hover:underline flex items-center gap-1">Ask AI to explain <ArrowRight size={12} /></button>
-                        {explanation && <div className="mt-2 p-2 bg-black/20 rounded-lg text-xs leading-relaxed opacity-90 max-h-32 overflow-y-auto custom-scrollbar">{explanation}</div>}
-                      </motion.div>
-                    )}
-                  </div>
-               </div>
-               <div className="lg:col-span-8 h-full bg-[#161616] border border-white/5 rounded-3xl overflow-hidden shadow-2xl shadow-black/5 relative flex flex-col">
-                  <div className="p-3 border-b border-white/5 flex justify-between items-center bg-white/[0.02]">
-                      <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Visualizer // Force-Directed</span>
-                  </div>
-                  <div ref={graphWrapperRef} className="flex-1 bg-[#050505] relative cursor-move">
-                    {graphData.nodes.length > 0 ? (
-                        <ForceGraph2D 
-                          width={graphDimensions.w}
-                          height={graphDimensions.h}
-                          graphData={graphData}
-                          nodeColor={() => "#00e5ff"}
-                          linkColor={() => "rgba(255,255,255,0.2)"}
-                          nodeRelSize={6}
-                          linkDirectionalArrowLength={4}
-                          linkDirectionalArrowRelPos={1}
-                          backgroundColor="#050505"
-                          nodeCanvasObject={(node, ctx, globalScale) => {
-                            const label = node.name;
-                            const fontSize = 14/globalScale;
-                            ctx.font = `${fontSize}px Sans-Serif`;
-                            ctx.fillStyle = '#00e5ff';
-                            ctx.beginPath(); ctx.arc(node.x, node.y, 6, 0, 2 * Math.PI, false); ctx.fill();
-                            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'white';
-                            ctx.fillText(label, node.x, node.y + 10); 
-                          }}
-                        />
-                    ) : (
-                      <div className="absolute inset-0 flex items-center justify-center flex-col gap-4 text-gray-500">
-                          <Network size={48} className="opacity-20" />
-                          <p>Run discovery to render causal map</p>
-                      </div>
-                    )}
-                  </div>
-               </div>
-            </motion.div>
-          )}
-
-          {/*TAB 1: TRAINING*/}
-          {activeTab === 1 && (
-             <motion.div key="training" initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="flex items-center justify-center h-full">
-                <div className="bg-[#161616] border border-white/5 p-10 rounded-[2rem] shadow-2xl text-center max-w-xl w-full">
-                   <div className="w-16 h-16 bg-brand-500/10 rounded-full flex items-center justify-center mx-auto mb-4"><BrainCircuit size={32} className="text-brand-500" /></div>
-                   <h2 className="text-3xl font-bold mb-3">Fit Structural Model</h2>
-                   <p className="text-gray-400 mb-6 text-sm">Train neural networks to learn the non-linear equations governing your data.</p>
-                   <div className="bg-black/20 p-5 rounded-2xl mb-6 text-left">
-                      <label className="text-[10px] font-bold text-gray-400 uppercase mb-2 block">Training Epochs: {epochs}</label>
-                      <input type="range" min="50" max="500" value={epochs} onChange={(e) => setEpochs(Number(e.target.value))} className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-brand-500" />
-                      <div className="flex justify-between text-[10px] text-gray-400 mt-2"><span>Fast (50)</span><span>Deep (500)</span></div>
-                   </div>
-                   <button onClick={handleTrain} disabled={loading || edges.length === 0} className="w-full py-3 bg-brand-600 hover:bg-brand-500 text-white rounded-xl font-bold text-base shadow-lg shadow-brand-500/30 transition-all hover:-translate-y-1 disabled:opacity-50 disabled:cursor-not-allowed">{loading ? "Training Neural Networks..." : "Start Training Process"}</button>
-                   {trainMsg && <div className="mt-4 flex items-center justify-center gap-2 text-green-500 font-medium bg-green-500/10 py-2 rounded-lg text-sm"><CheckCircle2 size={16} /> {trainMsg}</div>}
-                </div>
-             </motion.div>
-          )}
-
-          {/*TAB 2: ANALYSIS*/}
-          {activeTab === 2 && (
-             <motion.div key="analysis" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="grid grid-cols-1 lg:grid-cols-3 gap-5 h-full overflow-y-auto pb-6 custom-scrollbar">
-                <div className="space-y-5">
-                   <div className="bg-[#161616] border border-green-500/30 p-5 rounded-2xl shadow-xl relative overflow-hidden">
-                      <div className="absolute top-0 right-0 p-3 opacity-10"><Target size={60} className="text-green-500" /></div>
-                      <div className="relative z-10">
-                          <div className="flex items-center gap-3 mb-3"><div className="p-2 bg-green-500/10 rounded-lg text-green-500"><Target size={18}/></div><div><h3 className="font-bold text-base">Goal Seeker</h3><p className="text-[10px] text-gray-500">Reverse Optimization</p></div></div>
-                          <div className="space-y-3">
-                             <div className="grid grid-cols-2 gap-2">
-                                <SelectField label="I want..." value={goalTarget} onChange={(e) => setGoalTarget(e.target.value)} options={allNodes.map(n => ({value: n, label: n}))} />
-                                <InputField label="To Equal" value={goalValue} onChange={(e) => setGoalValue(e.target.value)} type="number" />
-                             </div>
-                             <SelectField label="By changing..." value={goalControl} onChange={(e) => setGoalControl(e.target.value)} options={allNodes.map(n => ({value: n, label: n}))} />
-                             <button onClick={handleOptimize} className="w-full py-2 bg-green-600 hover:bg-green-500 text-white rounded-xl font-bold transition-all shadow-lg shadow-green-900/20 text-sm">Find Strategy</button>
-                          </div>
-                          {optResult && <div className="mt-3 p-2 bg-green-500/10 border border-green-500/20 rounded-xl text-xs"><span className="text-green-400 font-bold">Success:</span> Set {goalControl} to <span className="text-white font-mono font-bold">{Number(optResult.suggested_value).toFixed(2)}</span></div>}
-                      </div>
-                   </div>
-                   <div className="bg-[#161616] border border-white/5 p-5 rounded-2xl shadow-xl">
-                      <div className="flex items-center gap-3 mb-4 pb-3 border-b border-white/5"><div className="p-2 bg-purple-500/10 rounded-lg text-purple-500"><GitPullRequest size={18}/></div><div><h3 className="font-bold text-base">Counterfactuals</h3><p className="text-[10px] text-gray-500">Analyze specific past events</p></div></div>
-                      <div className="space-y-4">
-                        <div className="space-y-2">
-                           <span className="text-[10px] font-bold text-blue-500 uppercase tracking-wider">1. The Context</span>
-                           <div className="grid grid-cols-2 gap-2">
-                              <SelectField value={obsNode1} onChange={(e) => setObsNode1(e.target.value)} options={allNodes.map(n => ({value: n, label: n}))} />
-                              <InputField value={obsVal1} onChange={(e) => setObsVal1(e.target.value)} placeholder="Value" type="number" />
-                           </div>
-                           <div className="grid grid-cols-2 gap-2">
-                              <SelectField value={obsNode2} onChange={(e) => setObsNode2(e.target.value)} options={[{value: '', label: '+ Add Var'}, ...allNodes.map(n => ({value: n, label: n}))]} />
-                              <InputField value={obsVal2} onChange={(e) => setObsVal2(e.target.value)} placeholder="Value" type="number" disabled={!obsNode2} />
-                           </div>
-                        </div>
-                        <div className="space-y-2"><span className="text-[10px] font-bold text-pink-500 uppercase tracking-wider">2. Intervention</span><div className="grid grid-cols-2 gap-2"><SelectField value={intNode} onChange={(e) => setIntNode(e.target.value)} options={allNodes.map(n => ({value: n, label: n}))} /><InputField value={intVal} onChange={(e) => setIntVal(e.target.value)} placeholder="New Value" type="number" /></div></div>
-                        <button onClick={handleCounterfactual} className="w-full py-2 border border-purple-500/30 text-purple-500 hover:bg-purple-500 hover:text-white rounded-xl font-bold transition-all text-sm">Run Analysis</button>
-                      </div>
-                   </div>
-                   <div className="bg-[#161616] border border-white/5 p-5 rounded-2xl shadow-xl">
-                      <div className="flex items-center gap-3 mb-4 pb-3 border-b border-white/5"><div className="p-2 bg-blue-500/10 rounded-lg text-blue-500"><LineChart size={18}/></div><div><h3 className="font-bold text-base">Future Simulation</h3><p className="text-[10px] text-gray-500">Monte Carlo Prediction</p></div></div>
-                      <div className="space-y-3">
-                         <SelectField label="Policy Lever" value={simNode} onChange={(e) => setSimNode(e.target.value)} options={allNodes.map(n => ({value: n, label: n}))} />
-                         <InputField label="Target Value" value={simVal} onChange={(e) => setSimVal(e.target.value)} type="number" />
-                         <button onClick={handleSimulate} className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold transition-all shadow-lg shadow-blue-500/20 text-sm">Simulate Future</button>
-                      </div>
-                   </div>
-                </div>
-                <div className="lg:col-span-2 h-full min-h-[500px]">
-                   <div className="bg-[#161616] border border-white/5 p-6 rounded-2xl shadow-xl h-full flex flex-col">
-                      <h3 className="text-lg font-bold mb-4 flex items-center gap-2"><Activity className="text-brand-500" /> Intelligence Report</h3>
-                      <div className="flex-1">
-                        {!cfResult && simData.length === 0 && (
-                           <div className="h-full flex flex-col items-center justify-center text-gray-400 opacity-50">
-                              <BrainCircuit size={48} strokeWidth={1} className="mb-3"/><p className="text-base font-medium">Ready for computation</p><p className="text-xs">Select inputs on the left to generate report.</p>
-                           </div>
-                        )}
-                        {cfResult && (
-                           <div className="mb-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-                              <div className="flex items-center gap-3 mb-3"><span className="bg-purple-500 text-white px-2 py-0.5 rounded text-[10px] font-bold">WHAT-IF</span><span className="text-xs text-gray-500">Causal Impact Assessment</span></div>
-                              <div className="overflow-hidden rounded-xl border border-white/10"><table className="w-full text-xs text-left"><thead className="bg-white/5 text-gray-500 font-medium"><tr><th className="px-3 py-2">Variable</th><th className="px-3 py-2">Original</th><th className="px-3 py-2">Scenario</th><th className="px-3 py-2">Net Impact</th></tr></thead><tbody className="divide-y divide-white/5">{Object.keys(cfResult.delta).map(key => (<tr key={key}><td className="px-3 py-2 font-medium">{key}</td><td className="px-3 py-2 text-gray-500">{cfResult.original[key] !== null ? Number(cfResult.original[key]).toFixed(2) : "-"}</td><td className="px-3 py-2">{Number(cfResult.counterfactual[key]).toFixed(2)}</td><td className={`px-3 py-2 font-bold ${cfResult.delta[key] > 0 ? 'text-green-500' : (cfResult.delta[key] < 0 ? 'text-red-500' : 'text-gray-400')}`}>{cfResult.delta[key] ? (cfResult.delta[key] > 0 ? "+" : "") + Number(cfResult.delta[key]).toFixed(2) : "-"}</td></tr>))}</tbody></table></div>
-                           </div>
-                        )}
-                        {simData.length > 0 && (
-                           <div className="h-64 animate-in fade-in slide-in-from-bottom-8 duration-700 mt-6">
-                              <div className="flex items-center gap-3 mb-3"><span className="bg-blue-500 text-white px-2 py-0.5 rounded text-[10px] font-bold">FORECAST</span><span className="text-xs text-gray-500">Mean Outcome + 95% Risk Range</span></div>
-                              <ResponsiveContainer width="100%" height="100%"><BarChart data={simData}><CartesianGrid strokeDasharray="3 3" stroke="#333" vertical={false} opacity={0.2} /><XAxis dataKey="name" stroke="#888" fontSize={10} tickLine={false} axisLine={false} /><YAxis stroke="#888" fontSize={10} tickLine={false} axisLine={false} /><Tooltip contentStyle={{ backgroundColor: '#1e1e1e', borderRadius: '8px', border: 'none' }} itemStyle={{ color: '#fff' }} /><Bar dataKey="value" fill="#00e5ff" radius={[4, 4, 0, 0]} barSize={40}><ErrorBar dataKey="error" width={4} strokeWidth={2} stroke="white" direction="y" /></Bar></BarChart></ResponsiveContainer>
-                           </div>
-                        )}
-                      </div>
-                      <div className="mt-8 pt-6 border-t border-white/5">
-                         <div className="flex justify-between items-center mb-3">
-                           <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-2"><History size={14} /> Recent Session History</h3>
-                           <button onClick={handleClearHistory} className="text-[10px] text-red-500 hover:text-red-400 flex items-center gap-1 hover:bg-red-500/10 px-2 py-1 rounded transition"><Trash2 size={12} /> Clear</button>
-                         </div>
-                         <div className="space-y-2 max-h-48 overflow-y-auto pr-2 custom-scrollbar">
-                            {history.length === 0 ? (<p className="text-xs text-gray-600 italic">No history yet. Run an analysis to save results.</p>) : (
-                                history.map((h) => (<div key={h.id} className="p-2 bg-white/5 rounded-lg border border-white/5 hover:bg-white/10 transition group"><div className="flex justify-between items-center mb-1"><span className={`text-[10px] px-2 py-0.5 rounded uppercase font-bold ${h.type === 'counterfactual' ? 'bg-purple-500/20 text-purple-400' : 'bg-blue-500/20 text-blue-400'}`}>{h.type}</span><span className="text-[10px] text-gray-500 flex items-center gap-1"><Clock size={10} /> {h.timestamp}</span></div><div className="text-[10px] text-gray-400 truncate font-mono">{JSON.stringify(h.inputs).substring(0, 60)}...</div></div>))
-                            )}
-                         </div>
-                      </div>
-                   </div>
-                </div>
-             </motion.div>
-          )}
-        </AnimatePresence>
-      </main>
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

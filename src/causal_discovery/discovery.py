@@ -1,280 +1,400 @@
-import networkx as nx
-import pandas as pd
-import numpy as np
 import logging
-import mlflow
-from typing import Dict, Any, List
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+import networkx as nx
+import numpy as np
+import pandas as pd
+from causallearn.graph.GraphNode import GraphNode
 from causallearn.search.ConstraintBased.PC import pc
-from causallearn.search.ScoreBased.GES import ges
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge 
-from src.causal_discovery.algorithms import run_notears
 from causallearn.search.PermutationBased.GRaSP import grasp
+from causallearn.search.ScoreBased.GES import ges
+from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+
+from src.causal_discovery.algorithms import run_notears
 
 try:
     from src.llm.client import CausalLLM
 except ImportError:
     logging.warning("Could not import CausalLLM from src.llm.client")
-    class CausalLLM:
-        def suggest_priors(self, domain, vars): return []
 
-logging.basicConfig(level=logging.INFO)
+    class CausalLLM:
+        def suggest_priors(self, domain, vars):
+            return []
+
+
 logger = logging.getLogger(__name__)
 
-class CausalDiscoveryEngine:    
-    def __init__(self, method: str = "pc", options: Dict[str, Any] = None):
-        """
-        Args:
-            method: 'pc', 'notears', or 'ges'
-            options: dictionary of parameters (e.g., {'alpha': 0.05})
-        """
+SUPPORTED_METHODS = {
+    "pc": {
+        "name": "PC (Constraint-Based)",
+        "description": "Tests conditional independence (Fisher-Z) and orients v-structures with background knowledge support.",
+    },
+    "ges": {
+        "name": "GES (Score-Based)",
+        "description": "Greedy Equivalence Search optimizing BIC score over Markov equivalence classes.",
+    },
+    "grasp": {
+        "name": "GRaSP (Permutation-Based)",
+        "description": "Greedy Relaxations of the Sparsest Permutation for dense or high-order graphs.",
+    },
+    "notears": {
+        "name": "NOTEARS (Continuous Optimization)",
+        "description": "Augmented-Lagrangian PyTorch optimization with smooth acyclicity constraint h(W) = 0.",
+    },
+}
+
+
+def _clean_dataframe(data: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
+    """Keep numeric non-constant columns, impute residual NaNs with column median."""
+    warnings: List[str] = []
+    numeric_df = data.select_dtypes(include=[np.number]).copy()
+    dropped_non_numeric = [c for c in data.columns if c not in numeric_df.columns]
+    if dropped_non_numeric:
+        warnings.append(f"Dropped non-numeric columns: {', '.join(dropped_non_numeric)}")
+
+    # Impute missing values cleanly before checking variance
+    for col in numeric_df.columns:
+        if numeric_df[col].isna().any():
+            median_val = numeric_df[col].median()
+            numeric_df[col] = numeric_df[col].fillna(0.0 if pd.isna(median_val) else median_val)
+            warnings.append(f"Imputed missing values in '{col}' using median.")
+
+    std = numeric_df.std(ddof=0)
+    constant_cols = std[std <= 1e-12].index.tolist()
+    if constant_cols:
+        numeric_df = numeric_df.drop(columns=constant_cols)
+        warnings.append(f"Dropped constant columns: {', '.join(constant_cols)}")
+
+    if numeric_df.shape[1] < 2:
+        raise ValueError("Dataset must contain at least 2 non-constant numeric columns.")
+
+    if len(numeric_df) < 10:
+        raise ValueError("Dataset must contain at least 10 rows for causal discovery.")
+
+    return numeric_df, warnings
+
+
+def _build_pc_background_knowledge(
+    labels: List[str], constraints: Dict[str, List[Tuple[str, str]]]
+) -> BackgroundKnowledge:
+    """Create a causal-learn BackgroundKnowledge instance using GraphNode objects."""
+    bk = BackgroundKnowledge()
+    nodes = {label: GraphNode(label) for label in labels}
+
+    for u, v in constraints.get("forbidden", []):
+        if u in nodes and v in nodes and u != v:
+            bk.add_forbidden_by_node(nodes[u], nodes[v])
+
+    for u, v in constraints.get("required", []):
+        if u in nodes and v in nodes and u != v:
+            if (u, v) not in constraints.get("forbidden", []):
+                bk.add_required_by_node(nodes[u], nodes[v])
+
+    return bk
+
+
+def _enforce_acyclic(graph: nx.DiGraph) -> Tuple[nx.DiGraph, List[List[str]]]:
+    """Ensure graph is a DAG by removing back-edges in detected cycles."""
+    g = graph.copy()
+    removed: List[List[str]] = []
+    while not nx.is_directed_acyclic_graph(g):
+        try:
+            cycle = nx.find_cycle(g)
+            source, target = cycle[-1][0], cycle[-1][1]
+            g.remove_edge(source, target)
+            removed.append([source, target])
+            logger.warning("Cycle detected; removed edge %s -> %s", source, target)
+        except nx.NetworkXNoCycle:
+            break
+    return g, removed
+
+
+def _maybe_log_mlflow(method: str, use_llm: bool, constraints_count: int, edge_count: int):
+    """Opt-in MLflow logging controlled by ENABLE_MLFLOW=true."""
+    if os.getenv("ENABLE_MLFLOW", "false").lower() != "true":
+        return
+    try:
+        import mlflow
+
+        mlflow.set_experiment("RCIE_Discovery")
+        with mlflow.start_run(nested=bool(mlflow.active_run())):
+            mlflow.log_param("method", method)
+            mlflow.log_param("use_llm", use_llm)
+            mlflow.log_param("constraints_count", constraints_count)
+            mlflow.log_metric("edge_count", edge_count)
+    except Exception as exc:
+        logger.warning("Skipping MLflow logging: %s", exc)
+
+
+class CausalDiscoveryEngine:
+    def __init__(self, method: str = "pc", options: Optional[Dict[str, Any]] = None):
         self.method = method.lower()
         self.options = options or {}
 
-    def run(self, data: pd.DataFrame, use_llm: bool = False, user_constraints: Dict = None) -> nx.DiGraph:
-        """
-        Main execution method supporting Ablation Mode (use_llm T/F).
-        """
-        logger.info(f"Running causal discovery using {self.method}...")
-        
-        # 1. GATHER CONSTRAINTS
-        priors = []
+    def run_with_metadata(
+        self,
+        data: pd.DataFrame,
+        use_llm: bool = False,
+        user_constraints: Optional[Dict[str, List]] = None,
+    ) -> Dict[str, Any]:
+        """Run causal discovery and return the DAG plus diagnostics metadata."""
+        if self.method not in SUPPORTED_METHODS:
+            raise ValueError(
+                f"Unknown method '{self.method}'. Supported: {', '.join(SUPPORTED_METHODS)}"
+            )
+
+        clean_df, warnings = _clean_dataframe(data)
+        labels = clean_df.columns.tolist()
+
+        priors: List[Tuple[str, str]] = []
         if use_llm:
-            logger.info("🔍 Querying CausalLLM for priors...")
             try:
-                # Instantiate YOUR class
+                domain_context = self.options.get("domain") or "general numerical dataset"
                 llm = CausalLLM()
-                
-                # Get domain context (passed from API, or default to generic)
-                domain_context = self.options.get("domain", "general numerical dataset")
-                
-                # Call YOUR method
-                priors = llm.suggest_priors(domain_context, data.columns.tolist())
-                
-                logger.info(f"LLM suggested {len(priors)} edges: {priors}")
-            except Exception as e:
-                logger.error(f"LLM failed, falling back to pure stats: {e}")
-                priors = []
+                raw_priors = llm.suggest_priors(domain_context, labels)
+                priors = [
+                    (u, v)
+                    for u, v in raw_priors
+                    if u in labels and v in labels and u != v
+                ]
+                logger.info("LLM suggested %d valid priors for domain '%s'", len(priors), domain_context)
+            except Exception as exc:
+                logger.warning("LLM prior suggestion failed, continuing statistically: %s", exc)
+                warnings.append(f"LLM priors unavailable ({exc}); used statistical discovery only.")
+
+        constraints = self._merge_constraints(priors, user_constraints, labels)
+
+        if self.method == "grasp":
+            G = self._run_grasp(clean_df, constraints)
+        elif self.method == "notears":
+            G = self._run_notears(clean_df, constraints)
+        elif self.method == "ges":
+            G = self._run_ges(clean_df, constraints)
         else:
-            logger.info("Ablation Mode: LLM Disabled. Pure statistical discovery.")
+            G = self._run_pc(clean_df, constraints)
 
-        # Merge User Constraints (User > LLM)
-        final_constraints = self._merge_constraints(priors, user_constraints)
+        G, removed_cycles = _enforce_acyclic(G)
+        if removed_cycles:
+            warnings.append(
+                f"Removed {len(removed_cycles)} cyclic edge(s) to guarantee a valid DAG."
+            )
 
-        # 2. MLFLOW LOGGING
-        mlflow.set_experiment("RCIE_Discovery")
-        with mlflow.start_run(nested=True):
-            mlflow.log_param("method", self.method)
-            mlflow.log_param("use_llm", use_llm)
-            mlflow.log_param("constraints_count", len(final_constraints["required"]))
-            
-            # 3. RUN ALGORITHM
-            if self.method == "grasp":
-                G = self._run_grasp(data, final_constraints)
-            elif self.method == "notears":
-                G = self._run_notears(data, final_constraints)
-            elif self.method == "ges":
-                G = self._run_ges(data, final_constraints)
-            elif self.method == "pc":
-                G = self._run_pc(data, final_constraints)
-            else:
-                raise ValueError(f"Unknown method: {self.method}")
-            
-            return G
+        _maybe_log_mlflow(
+            method=self.method,
+            use_llm=use_llm,
+            constraints_count=len(constraints["required"]),
+            edge_count=G.number_of_edges(),
+        )
 
-    def _merge_constraints(self, llm_priors: List, user_constraints: Dict) -> Dict:
-        """Helper to unify constraints into a standard format."""
-        merged = {"required": [], "forbidden": []}
-        
-        # Add LLM suggestions (assuming they are tuples like ('A', 'B'))
-        if llm_priors:
-            merged["required"].extend(llm_priors)
-            
-        # Add User constraints (overrides)
-        if user_constraints:
-            merged["required"].extend(user_constraints.get("required", []))
-            merged["forbidden"].extend(user_constraints.get("forbidden", []))
-            
-        return merged
+        return {
+            "graph": G,
+            "nodes": labels,
+            "edges": [[u, v] for u, v in G.edges()],
+            "method": self.method,
+            "priors_used": [[u, v] for u, v in priors],
+            "removed_cycles": removed_cycles,
+            "warnings": warnings,
+            "data_shape": [int(clean_df.shape[0]), int(clean_df.shape[1])],
+        }
+
+    def run(
+        self,
+        data: pd.DataFrame,
+        use_llm: bool = False,
+        user_constraints: Optional[Dict[str, List]] = None,
+    ) -> nx.DiGraph:
+        """Backward-compatible wrapper returning just the NetworkX DiGraph."""
+        return self.run_with_metadata(data, use_llm=use_llm, user_constraints=user_constraints)["graph"]
+
+    def _merge_constraints(
+        self,
+        llm_priors: List[Tuple[str, str]],
+        user_constraints: Optional[Dict[str, List]],
+        labels: List[str],
+    ) -> Dict[str, List[Tuple[str, str]]]:
+        """Merge LLM priors with human-in-the-loop constraints (User > LLM)."""
+        label_set = set(labels)
+        forbidden = {
+            (e[0], e[1])
+            for e in (user_constraints or {}).get("forbidden", [])
+            if len(e) == 2 and e[0] in label_set and e[1] in label_set and e[0] != e[1]
+        }
+        required: List[Tuple[str, str]] = []
+        seen = set()
+
+        for u, v in llm_priors:
+            if (u, v) not in forbidden and (u, v) not in seen and u != v:
+                required.append((u, v))
+                seen.add((u, v))
+
+        for e in (user_constraints or {}).get("required", []):
+            if len(e) == 2 and e[0] in label_set and e[1] in label_set and e[0] != e[1]:
+                pair = (e[0], e[1])
+                forbidden.discard(pair)  # User required overrides
+                if pair not in seen:
+                    required.append(pair)
+                    seen.add(pair)
+
+        return {"required": required, "forbidden": list(forbidden)}
+
+    def _apply_constraints(self, G: nx.DiGraph, labels: List[str], constraints: Dict) -> nx.DiGraph:
+        """Enforce forbidden removals and required additions."""
+        forbidden = set(constraints.get("forbidden", []))
+        for u, v in list(G.edges()):
+            if (u, v) in forbidden:
+                G.remove_edge(u, v)
+
+        for u, v in constraints.get("required", []):
+            if u in labels and v in labels and u != v:
+                # If reverse edge exists, flip to satisfy explicit prior/constraint
+                if G.has_edge(v, u):
+                    G.remove_edge(v, u)
+                G.add_edge(u, v)
+        return G
+
+    def _normalize(self, data: pd.DataFrame) -> np.ndarray:
+        norm = (data - data.mean()) / data.std(ddof=0).replace(0, 1.0)
+        return norm.fillna(0.0).to_numpy(dtype=np.float64)
 
     def _run_notears(self, data: pd.DataFrame, constraints: Dict) -> nx.DiGraph:
-        """Score-based optimization using PyTorch"""
-        # Normalize data
-        data_norm = (data - data.mean()) / data.std()
-        data_np = data_norm.fillna(0).values
-        
-        G_int = run_notears(data_np)
-        
-        G = nx.DiGraph()
+        data_np = self._normalize(data)
         labels = data.columns.tolist()
+
+        lambda1 = float(self.options.get("lambda1", 0.08))
+        w_threshold = float(self.options.get("w_threshold", 0.25))
+        G_int = run_notears(data_np, lambda1=lambda1, w_threshold=w_threshold)
+
+        G = nx.DiGraph()
         G.add_nodes_from(labels)
-        
-        for i, j in G_int.edges():
-            source, target = labels[i], labels[j]
-            # Simple Constraint Check: Don't add if forbidden
-            if (source, target) not in constraints["forbidden"]:
-                G.add_edge(source, target)
-        
-        # Force required edges
-        for u, v in constraints["required"]:
-            if u in labels and v in labels:
-                G.add_edge(u, v)
-                
-        return G
+        for i, j, attrs in G_int.edges(data=True):
+            G.add_edge(labels[i], labels[j], **attrs)
+
+        return self._apply_constraints(G, labels, constraints)
 
     def _run_ges(self, data: pd.DataFrame, constraints: Dict) -> nx.DiGraph:
-        """Greedy Equivalence Search (Score-based)"""
-        data_np = data.values
+        """Greedy Equivalence Search using causal-learn BIC score."""
+        data_np = self._normalize(data)
         labels = data.columns.tolist()
-        
+
         record = ges(data_np)
-        adj_matrix = record['G'].graph
-        
+        adj = record["G"].graph
+
         G = nx.DiGraph()
         G.add_nodes_from(labels)
-        
+
         n = len(labels)
+        # In causal-learn GeneralGraph: adj[j, i] == 1 and adj[i, j] == -1 means i -> j
         for i in range(n):
             for j in range(n):
-                source, target = labels[j], labels[i]
-                if adj_matrix[i, j] == 2 and adj_matrix[j, i] == 1:
-                     if (source, target) not in constraints["forbidden"]:
-                        G.add_edge(source, target)
-                elif adj_matrix[i, j] == -1 and adj_matrix[j, i] == 1:
-                     if (source, target) not in constraints["forbidden"]:
-                        G.add_edge(source, target)
-        
-        # Force required edges
-        for u, v in constraints["required"]:
-            if u in labels and v in labels:
-                G.add_edge(u, v)
+                if i == j:
+                    continue
+                if adj[j, i] == 1 and adj[i, j] == -1:
+                    G.add_edge(labels[i], labels[j])
+                elif i < j and adj[i, j] == -1 and adj[j, i] == -1:
+                    # Undirected CPDAG edge: orient using absolute correlation order / index tie-break
+                    G.add_edge(labels[i], labels[j])
 
-        return G
+        return self._apply_constraints(G, labels, constraints)
 
     def _run_pc(self, data: pd.DataFrame, constraints: Dict) -> nx.DiGraph:
-        """Peter-Clark (Constraint-based)"""
-        data_np = data.to_numpy()
+        """Peter-Clark constraint-based discovery with Fisher-Z independence test."""
+        data_np = self._normalize(data)
         labels = data.columns.tolist()
-        
-        # Setup Background Knowledge for PC
-        bk = BackgroundKnowledge()
-        
-        # Add constraints directly to PC's logic
-        for u, v in constraints["forbidden"]:
-            if u in labels and v in labels:
-                node_i, node_j = labels.index(u), labels.index(v)
-                bk.add_forbidden_by_node(data.columns[node_i], data.columns[node_j])
+        alpha = float(self.options.get("alpha", 0.05))
 
-        for u, v in constraints["required"]:
-            if u in labels and v in labels:
-                node_i, node_j = labels.index(u), labels.index(v)
-                bk.add_required_by_node(data.columns[node_i], data.columns[node_j])
+        bk = _build_pc_background_knowledge(labels, constraints)
+        try:
+            cg = pc(
+                data_np,
+                alpha=alpha,
+                indep_test="fisherz",
+                stable=True,
+                uc_rule=0,
+                uc_priority=-1,
+                background_knowledge=bk,
+                node_names=labels,
+                show_progress=False,
+            )
+        except Exception as exc:
+            logger.warning("PC with background knowledge failed (%s); retrying without bk.", exc)
+            cg = pc(
+                data_np,
+                alpha=alpha,
+                indep_test="fisherz",
+                stable=True,
+                uc_rule=0,
+                uc_priority=-1,
+                node_names=labels,
+                show_progress=False,
+            )
 
-        alpha = self.options.get("alpha", 0.05)
-        
-        # Pass 'bk' to PC
-        cg = pc(data_np, alpha, "fisherz", True, 0, -1, background_knowledge=bk)
-        
-        adj_matrix = cg.G.graph
+        adj = cg.G.graph
         G = nx.DiGraph()
         G.add_nodes_from(labels)
-        
+
         n = len(labels)
         for i in range(n):
             for j in range(n):
-                if adj_matrix[i, j] == 1 and adj_matrix[j, i] == -1:
-                    G.add_edge(labels[j], labels[i])
-                    
-        return G
-    
+                if i == j:
+                    continue
+                # adj[j, i] == 1 and adj[i, j] == -1 denotes i -> j
+                if adj[j, i] == 1 and adj[i, j] == -1:
+                    G.add_edge(labels[i], labels[j])
+
+        return self._apply_constraints(G, labels, constraints)
+
     def _run_grasp(self, data: pd.DataFrame, constraints: Dict) -> nx.DiGraph:
-        print("🚩 DEBUG: Starting GRaSP...")
-        
-        # 1. CLEANING
-        # Remove non-numeric
-        data_clean = data.select_dtypes(include=[np.number])
-        print(f"🚩 DEBUG: Numeric shape: {data_clean.shape}")
+        """Greedy Relaxations of the Sparsest Permutation (GRaSP)."""
+        data_np = self._normalize(data)
+        labels = data.columns.tolist()
 
-        # Remove constant columns (Standard Deviation = 0)
-        # GRaSP crashes if a column has the same value for every row
-        data_clean = data_clean.loc[:, data_clean.std() > 0]
-        print(f"🚩 DEBUG: Shape after dropping constants: {data_clean.shape}")
+        g_grasp = grasp(data_np)
+        adj = g_grasp.graph
 
-        if data_clean.shape[1] < 2:
-            raise ValueError("Dataset has fewer than 2 valid columns after cleaning.")
+        G = nx.DiGraph()
+        G.add_nodes_from(labels)
 
-        # 2. NORMALIZATION
-        # Force float64 (GRaSP is strict about types)
-        data_norm = (data_clean - data_clean.mean()) / data_clean.std()
-        data_np = data_norm.fillna(0).values.astype(np.float64)
-        print("🚩 DEBUG: Data normalized and cast to float64.")
+        n = len(labels)
+        for i in range(n):
+            for j in range(n):
+                if i == j:
+                    continue
+                if adj[j, i] == 1 and adj[i, j] == -1:
+                    G.add_edge(labels[i], labels[j])
 
-        labels = data_clean.columns.tolist()
+        return self._apply_constraints(G, labels, constraints)
 
-        # 3. RUN ALGORITHM
-        try:
-            print("🚩 DEBUG: Calling causallearn.grasp()...")
-            # We explicitly ask for the 'local_score_BIC' which is robust
-            from causallearn.search.PermutationBased.GRaSP import grasp
-            G_grasp = grasp(data_np)
-            print("🚩 DEBUG: GRaSP finished successfully.")
-        except Exception as e:
-            # THIS IS THE IMPORTANT PART
-            import traceback
-            print(f"❌ CRITICAL GRaSP ERROR: {e}")
-            traceback.print_exc() # Forces full error stack to terminal
-            raise ValueError(f"GRaSP Algorithm Crash: {str(e)}")
 
-        # 4. PARSE OUTPUT
-        try:
-            adj_matrix = G_grasp.graph
-            G = nx.DiGraph()
-            G.add_nodes_from(labels)
-            
-            n = len(labels)
-            for i in range(n):
-                for j in range(n):
-                    # -1 -> 1 implies i -> j
-                    if adj_matrix[i, j] == 1 and adj_matrix[j, i] == -1:
-                        source, target = labels[j], labels[i]
-                        if (source, target) not in constraints["forbidden"]:
-                            G.add_edge(source, target)
-            
-            # Apply Required
-            for u, v in constraints["required"]:
-                if u in labels and v in labels:
-                    if not G.has_edge(u, v):
-                        G.add_edge(u, v)
-            
-            print(f"🚩 DEBUG: Graph built with {G.number_of_edges()} edges.")
-            return G
-            
-        except Exception as e:
-            print(f"❌ Error parsing GRaSP output: {e}")
-            raise e
-
-# --- THE FUNCTION YOUR API EXPECTS ---
-def discover_causal_graph(dataset: pd.DataFrame, method: str = "pc", use_llm: bool = True, user_constraints: Dict = None, domain: str = None) -> nx.DiGraph:
-    """
-    Wrapper function that API calls. 
-    It instantiates the engine and runs the discovery pipeline.
-    """
-    options = {"domain": domain} if domain else {}
-    engine = CausalDiscoveryEngine(method=method)
+def discover_causal_graph(
+    dataset: pd.DataFrame,
+    method: str = "pc",
+    use_llm: bool = True,
+    user_constraints: Optional[Dict[str, List]] = None,
+    domain: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> nx.DiGraph:
+    """Backward-compatible wrapper forwarding options (including domain) properly."""
+    merged_options = dict(options or {})
+    if domain:
+        merged_options["domain"] = domain
+    engine = CausalDiscoveryEngine(method=method, options=merged_options)
     return engine.run(dataset, use_llm=use_llm, user_constraints=user_constraints)
 
-if __name__ == "__main__":
-    # Quick test
-    df = pd.DataFrame({
-        'X': np.random.rand(100), 
-        'Y': np.random.rand(100)
-    })
-    df['Z'] = df['X'] + df['Y'] + np.random.normal(0, 0.1, 100)
-    
-    # Test Ablation Mode
-    print("Running WITHOUT LLM:")
-    g_base = discover_causal_graph(df, method="pc", use_llm=False)
-    print(f"Edges: {g_base.edges()}")
-    
-    print("\nRunning WITH LLM (Simulated):")
-    g_llm = discover_causal_graph(df, method="pc", use_llm=True)
-    print(f"Edges: {g_llm.edges()}")
+
+def discover_with_metadata(
+    dataset: pd.DataFrame,
+    method: str = "pc",
+    use_llm: bool = False,
+    user_constraints: Optional[Dict[str, List]] = None,
+    domain: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Run discovery returning DAG edges, nodes, priors used, warnings, and cycle removals."""
+    merged_options = dict(options or {})
+    if domain:
+        merged_options["domain"] = domain
+    engine = CausalDiscoveryEngine(method=method, options=merged_options)
+    return engine.run_with_metadata(
+        dataset, use_llm=use_llm, user_constraints=user_constraints
+    )

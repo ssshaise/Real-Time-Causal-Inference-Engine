@@ -1,165 +1,133 @@
 ---
 title: "RCIE"
 emoji: "🧠"
-colorFrom: "purple"
-colorTo: "indigo"
+colorFrom: "indigo"
+colorTo: "slate"
 sdk: "docker"
 app_file: "Dockerfile"
 pinned: false
 ---
 
-## Real-Time Causal Inference Engine (RCIE)
-A production-ready engine for causal discovery, structural causal modeling, and real-time counterfactual reasoning. 
-You can check it out here: [www.rcie.vercel.app/](https://rcie.vercel.app/)
+# Real-Time Causal Inference Engine (RCIE v2.0)
 
-## Overview
-The Real-Time Causal Inference Engine (RCIE) is an end-to-end system designed to help analysts, ML engineers, and decision-makers answer “What causes what?” and “What happens if we intervene?” using principled causal inference.
+An end-to-end causal decision studio for discovering directed causal graphs, training calibrated Neural Structural Causal Models (SCMs), estimating paired Average Treatment Effects (ATE), optimizing interventions, replaying Pearl counterfactuals, and updating models online from streaming events.
 
-Unlike classical ML models that only estimate correlations or predictions, RCIE provides:
+**Live UI:** [rcie.vercel.app](https://rcie.vercel.app/)  
+**What changed in v2.0:** See [CHANGES.md](CHANGES.md)  
+**Design & Math Notes:** See [docs/design_doc.md](docs/design_doc.md)
 
-1. Causal Discovery (NOTEARS, PC, GES, DAG-GNN ensemble)
-2. Structural Equation Modeling (Neural SEMs, GAMs, GPS)
-3. Counterfactual & Interventional Reasoning using Pearl’s 3-step method
-4. LLM-augmented prior extraction for domain-aware causal graph refinement
-5. REST API + Interactive UI for real-time causal queries
-6. Dockerized deployment & reproducible benchmark notebooks (ACIC, IHDP)
+---
 
-RCIE is built for high-stakes decision-making, where explainability, auditability, and provable causality matter more than raw prediction accuracy. 
+## What RCIE Actually Does
 
-## Why This Matters
-**Modern businesses run on questions predictive ML cannot answer:**
+Standard ML predicts correlations (`P(Y | X)`). RCIE estimates **interventions** (`P(Y | do(X = x))`) and **counterfactuals** (`Y_x | X=x', Y=y'`):
 
-“Will increasing marketing spend actually reduce churn?”<br>
+1. **Causal Discovery (`PC`, `GES`, `GRaSP`, `NOTEARS`)** — Unified numeric/constant/NaN cleaning, human-in-the-loop required/forbidden constraints (proper `GraphNode` background knowledge for PC), Augmented-Lagrangian NOTEARS enforcing `h(W) = 0`, and optional Gemini domain priors.
+2. **Calibrated Neural SCMs (PyTorch)** — Fits one MLP structural equation per child node and records empirical residual standard deviation (`σᵢ`), `R²`, and `MSE` so downstream uncertainty intervals match the real data instead of arbitrary unit Gaussian noise.
+3. **Interventional Simulation & Paired ATE** — Estimates `E[Y | do(X)]` with calibrated 90% intervals (`5th–95th` percentile) and computes paired Control vs. Treatment uplift using Common Random Numbers (CRN).
+4. **Goal Seeker (Inverse Optimizer)** — Verifies causal reachability and sweeps the lever's observational support to plot the full response curve against a target outcome.
+5. **Pearl's 3-Step Counterfactual Engine** — Infers exogenous noise `U` (abduction), applies `do(X = x)` (action), and propagates downstream impacts (prediction) while surfacing affected nodes.
+6. **Online Streaming Updates** — Accepts micro-batches via `POST /stream/update` to perform incremental gradient steps and EMA updates to residual `σᵢ` without retraining from scratch.
+7. **Interactive Decision Studio (React + Vite)** — Built-in modern benchmark datasets, CSV drag-and-drop upload, live data preview, force-directed DAG with interactive edge pinning/editing, model fit diagnostics, ATE/simulator/optimizer charts, counterfactual workbench, live streaming monitor, and JSON/PDF export.
 
-“Which factors cause conversion, not just correlate with it?”<br>
+---
 
-“What is the effect of discounting price by 10%?”<br>
+## Built-in Benchmark Datasets
 
-“What would have happened if we had not launched feature X?”<br>
+All sample datasets live in `data/raw/` and are ready to run immediately in the studio:
 
-LLMs are strong at summarization but cannot perform mathematically grounded causal inference.<br>
+| Dataset | Rows | Use Case |
+| --- | --- | --- |
+| `ai_eval_telemetry.csv` | 1,200 | Trade-offs between `Model_Tier`, `Retrieval_TopK`, `Context_Cache_Hit`, `Latency_MS`, `Token_Cost_USD`, `Eval_Accuracy`, and `User_Thumbs_Up` |
+| `saas_churn.csv` | 1,200 | Effects of `Onboarding_Score`, `Support_Response_Hrs`, `Plan_Price_USD`, and `Discount_Pct` on `Net_Promoter_Score`, `Churn_Risk`, and `Monthly_Revenue` |
+| `ecommerce_data.csv` | 1,000 | Ad spend vs. seasonality vs. discounting across store traffic and revenue |
+| `sim_data.csv` | 1,000 | Synthetic non-linear DAG benchmark (`X0`–`X4`) |
 
-**RCIE fills this gap by combining:**<br>
-Statistical rigor + modern deep learning + LLM-based domain extraction + full-stack deployability. 
+Regenerate the two modern benchmark datasets anytime with `python scripts/generate_datasets.py`.
+
+---
 
 ## Architecture
 
-               ┌────────────────────┐
-               │   Data Ingestion    │
-               │ (CSV, DB, API, etc) │
-               └─────────┬──────────┘
-                         │
-                ┌────────▼─────────┐
-                │  Causal Discovery │
-                │  PC / NOTEARS /   │
-                │  GES / DAG-GNN    │
-                └────────┬─────────┘
-                         │
-       ┌─────────────────▼────────────────┐
-       │    Structural Equation Models    │
-       │ (Neural SEMs, GAMs, GPS Models) │
-       └─────────────────┬────────────────┘
-                         │
-                ┌────────▼─────────┐
-                │ Counterfactual    │
-                │ & Interventional  │
-                │    Engine         │
-                └────────┬─────────┘
-                         │
-                ┌────────▼─────────┐
-                │   API Layer      │
-                │  (FastAPI / REST)│
-                └────────┬─────────┘
-                         │
-         ┌───────────────▼────────────────┐
-         │   Interactive Frontend (UI)    │
-         │  Real-time "What-if" queries   │
-         └────────────────────────────────┘
- 
-
-## Key Features
-**1. Causal Discovery**<br>
- NOTEARS (continuous optimization)<br>
- PC Algorithm (constraint-based)<br>
- GES (score-based)<br>
- DAG-GNN (deep learning–based)<br>
- Ensemble support with LLM-extracted priors
-
-**2. Structural Equation Modeling**<br>
- Neural Structural Equation Models (PyTorch)<br>
- Generalized Additive Models (GAMs)<br>
- Gaussian Process Models
-
-**3. Counterfactual & Intervention Engine**<br>
- Implements Pearl’s abduction → action → prediction pipeline for hypothetical “what if” outcomes.
-
-**5. API + Frontend**<br>
- FastAPI for /discover, /counterfactual, /intervene endpoints<br>
- Lightweight UI for interactive graph visualization
-
-**6. Fully Dockerized Deployment**<br>
- Reproducible, portable, platform-independent. 
-
-## Benchmarks & Evaluation
-
-**RCIE includes reproducible notebooks and pipelines:**<br>
- ACIC 2016 causal benchmark tasks<br>
- IHDP semi-synthetic treatment effect prediction<br>
- Synthetic DAG generation for stress-testing<br>
-
-## Metrics:
-
-Structural Hamming Distance (SHD)<br>
-Expected Treatment Effect (ATE / CATE)<br>
-Counterfactual error<br>
-Reconstruction accuracy<br>
-
-## Tech Stack 
-
-1. Backend: Python, PyTorch, sklearn, numpy, networkx
-2. Causal Libraries: dowhy, causal-learn, causalml, torch-SEM
-3. API: FastAPI, Uvicorn
-4. Frontend: React / Next.js UI (lightweight)
-5. Infra: Docker, MLflow for tracking, notebooks for reproducibility
-6. Vector stores: for LLM contextual grounding
-
-## Getting Started
-
-1. Clone
-
-```git clone https://github.com/username/Real-Time-Causal-Inference-Engine.git
-cd Real-Time-Causal-Inference-Engine'
+```text
+React + Vite Studio (src/frontend/)
+        │  REST (VITE_API_URL or HF Space fallback)
+        ▼
+FastAPI Backend (src/api/main.py)
+  ├── /datasets, /datasets/{id}/preview, /upload
+  ├── /discover   (PC / GES / GRaSP / NOTEARS + constraints + optional LLM priors)
+  ├── /fit_scm    (PyTorch Neural SCM + R² / MSE / empirical σ)
+  ├── /simulate   (Monte Carlo do(X) with calibrated 90% CI)
+  ├── /ate        (Paired CRN Average Treatment Effect)
+  ├── /optimize   (Goal Seeker + full response curve)
+  ├── /counterfactual (Pearl abduction → action → prediction)
+  ├── /stream/update  (Online micro-batch adaptation)
+  └── /explain    (Gemini narrative or deterministic structural summary)
 ```
 
-2. Start with Docker
-```
-docker compose up --build
-```
-Backend → http://localhost:8000
-Frontend → http://localhost:3000
+---
 
-3. Run API directly (dev mode)
+## Local Development
+
+### 1. Backend (FastAPI + PyTorch)
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn src.api.main:app --reload --port 8000
 ```
-uvicorn rcie.api:app --reload --port 8000
+
+Optional environment variables (`.env`):
+- `GEMINI_API_KEY` — Enables live Gemini domain prior extraction and narrative explanations (otherwise uses deterministic graph-theoretic summaries).
+- `GEMINI_MODEL` — Defaults to `gemini-2.5-flash`.
+- `DATABASE_URL` — Optional PostgreSQL URL for history persistence (defaults to local SQLite `data/users.db`).
+- `ENABLE_MLFLOW` — Set to `true` to enable MLflow experiment logging (disabled by default to keep runs fast and repo clean).
+
+### 2. Frontend (React + Vite)
+
+```bash
+cd src/frontend
+npm install
+VITE_API_URL=http://localhost:8000 npm run dev
 ```
-4. Try an example query
+
+You can also change the backend URL live at runtime via the **Settings** button in the Studio header.
+
+### 3. Tests
+
+```bash
+pytest -v
 ```
-curl -X POST "http://localhost:8000/counterfactual" \
+
+### 4. Example API Calls
+
+```bash
+# Health check
+curl http://localhost:8000/health
+
+# Paired ATE: effect of enabling context cache on LLM latency
+curl -X POST http://localhost:8000/ate \
   -H "Content-Type: application/json" \
-  -d '{"variable": "price", "do": 10, "units": [1,2,3]}'
+  -d '{
+    "control": {"Context_Cache_Hit": 0},
+    "treatment": {"Context_Cache_Hit": 1},
+    "target_node": "Latency_MS",
+    "dataset_path": "data/raw/ai_eval_telemetry.csv",
+    "dag_edges": [["Context_Cache_Hit", "Latency_MS"], ["Model_Tier", "Latency_MS"]]
+  }'
 ```
-## Contributing
 
-**Open to PRs! Areas to help with:**
+---
 
-new causal discovery algorithms<br>
-performance optimization<br>
-frontend UI improvements<br>
-benchmark suite expansion
+## Tech Stack
 
-## Authors & Maintainers
+- **Backend:** Python 3.11, FastAPI, Pydantic v2, PyTorch, `causal-learn`, NetworkX, NumPy, Pandas, SQLAlchemy (SQLite/PostgreSQL), DuckDB (optional utility), MLflow (opt-in)
+- **Frontend:** React 18, Vite, TypeScript/JSX, Tailwind CSS, Recharts, `react-force-graph-2d`, Framer Motion, Lucide Icons, `jspdf` / `html2canvas`
+- **Deployment & CI:** Docker (Hugging Face Spaces), Vercel (frontend), GitHub Actions (`pytest` + `npm run build`)
 
-Ruchir Srivastava – ML, NLP, Causal Engineering<br>
-Collaborators & community contributors listed in repo.
+---
 
-# ⭐ If this project helped you, consider giving a star!
+## Author
+
+Ruchir Srivastava — [GitHub](https://github.com/ssshaise)

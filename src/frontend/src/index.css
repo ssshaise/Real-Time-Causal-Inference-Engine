@@ -2,60 +2,58 @@
 @tailwind components;
 @tailwind utilities;
 
-html {
-  scroll-behavior: smooth;
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-html {
-  scroll-behavior: smooth;
+.bg-grid-subtle {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
 }
 
-.swiper-button-next,
-.swiper-button-prev {
-  width: 36px !important;        
-  height: 36px !important;
-  border-radius: 50%;            
-  background: rgba(255, 255, 255, 0.03); 
-  backdrop-filter: blur(12px);   
-  border: 1px solid rgba(255, 255, 255, 0.1); 
-  color: rgba(255, 255, 255, 0.6) !important; 
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); 
-  z-index: 50;
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-.swiper-button-next::after,
-.swiper-button-prev::after {
-  font-size: 10px !important;
-  font-weight: 800; 
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.swiper-button-next:hover,
-.swiper-button-prev:hover {
-  background: #00e5ff;           
-  border-color: #00e5ff;
-  color: #000000 !important;     
-  transform: scale(1.1);         
-  box-shadow: 0 0 25px rgba(0, 229, 255, 0.4); 
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
 }
 
-.swiper-button-prev {
-  left: 10px !important;
-}
-.swiper-button-next {
-  right: 10px !important;
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
-.swiper-button-next:focus,
-.swiper-button-prev:focus {
-  outline: none;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-.swiper-button-disabled {
-  opacity: 0 !important;
-  pointer-events: none;
+@keyframes dashFlow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.animate-dash-flow {
+  animation: dashFlow 1.4s linear infinite;
 }
